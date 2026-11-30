@@ -100,6 +100,24 @@ class HttpCaseTest {
     }
 
     @Test
+    void rejectsAnOutOfRangeNumberBeforeForwardingIt() throws IOException {
+        HttpServer service = startResponseService();
+        try {
+            TestCase testCase = new TestCase(newConfig("检查请求参数范围").setBaseURL(baseUrl(service)), new Step[] {
+                    newStep("提取过大的数值").GET("/response").extract().withJmesPath("body.large", "large"),
+                    newStep("使用响应数值发请求").GET("/response").withParameters(singletonMap("value", "$large"))
+            });
+
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> new TestCaseRunner().run(testCase, "数值超出范围", Collections.emptyMap()));
+
+            assertEquals("Invalid HTTP request configuration", failure.getMessage());
+        } finally {
+            service.stop(0);
+        }
+    }
+
+    @Test
     @DisplayName("本地服务实际收到七种 HTTP 请求")
     void sendsSupportedHttpRequests() throws IOException {
         List<Received> requests = Collections.synchronizedList(new ArrayList<>());
@@ -223,7 +241,9 @@ class HttpCaseTest {
     }
 
     private static void sendResponse(HttpExchange exchange) throws IOException {
-        byte[] json = "{\"items\":[{\"id\":\"first\",\"price\":12.75,\"grade\":\"A\",\"details\":{\"count\":1}}]}".getBytes(StandardCharsets.UTF_8);
+        String body = "{\"items\":[{\"id\":\"first\",\"price\":12.75,\"grade\":\"A\",\"details\":{\"count\":1}}],"
+                + "\"large\":1e400}";
+        byte[] json = body.getBytes(StandardCharsets.UTF_8);
         try {
             exchange.getResponseHeaders().set("content-type", "application/json");
             exchange.getResponseHeaders().add("x-request-id", "req-first");

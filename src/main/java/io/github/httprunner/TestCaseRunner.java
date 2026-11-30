@@ -18,6 +18,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -273,7 +274,8 @@ public final class TestCaseRunner {
 
     private static String requestValue(JsonNode value) {
         if (value.isFloatingPointNumber()) {
-            return value.decimalValue().stripTrailingZeros().toPlainString();
+            // Go request values use float64. Converting first also bounds the expanded decimal string.
+            return BigDecimal.valueOf(value.doubleValue()).stripTrailingZeros().toPlainString();
         }
         if (value.isNull()) {
             return "<nil>";
@@ -324,8 +326,13 @@ public final class TestCaseRunner {
     }
 
     private static boolean equal(JsonNode expected, JsonNode actual) {
-        if (expected.isIntegralNumber() && actual.isNumber()) {
+        if (expected.isIntegralNumber() && actual.isIntegralNumber()) {
             return expected.bigIntegerValue().equals(actual.bigIntegerValue());
+        }
+        if (expected.isIntegralNumber() && actual.isFloatingPointNumber()) {
+            double value = actual.doubleValue();
+            return value >= -0x1.0p63 && value < 0x1.0p63
+                    && expected.bigIntegerValue().equals(BigInteger.valueOf((long) value));
         }
         if (expected.isFloatingPointNumber() && actual.isNumber()) {
             return expected.doubleValue() == actual.doubleValue();
