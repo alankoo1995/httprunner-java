@@ -42,6 +42,26 @@ public abstract class Step {
             return new HttpStep(this, "POST", path);
         }
 
+        public HttpStep PUT(String path) {
+            return new HttpStep(this, "PUT", path);
+        }
+
+        public HttpStep PATCH(String path) {
+            return new HttpStep(this, "PATCH", path);
+        }
+
+        public HttpStep DELETE(String path) {
+            return new HttpStep(this, "DELETE", path);
+        }
+
+        public HttpStep HEAD(String path) {
+            return new HttpStep(this, "HEAD", path);
+        }
+
+        public HttpStep OPTIONS(String path) {
+            return new HttpStep(this, "OPTIONS", path);
+        }
+
         public ReferenceStep callRefCase(TestCase child) {
             return new ReferenceStep(this, child);
         }
@@ -50,6 +70,7 @@ public abstract class Step {
     public static final class HttpStep extends Step {
         final String method;
         final String path;
+        Map<String, ?> parameters = Collections.emptyMap();
         Map<String, String> headers = Collections.emptyMap();
         Object body;
         final Map<String, String> extractions = new LinkedHashMap<>();
@@ -59,6 +80,11 @@ public abstract class Step {
             super(draft);
             this.method = method;
             this.path = Objects.requireNonNull(path);
+        }
+
+        public HttpStep withParameters(Map<String, ?> parameters) {
+            this.parameters = new LinkedHashMap<>(parameters);
+            return this;
         }
 
         public HttpStep withHeaders(Map<String, String> headers) {
