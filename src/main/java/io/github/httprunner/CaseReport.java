@@ -87,8 +87,16 @@ final class CaseReport {
     }
 
     void attach(String name, String content) {
+        attach(name, "text/plain", ".txt", content);
+    }
+
+    void attachJson(String name, String content) {
+        attach(name, "application/json", ".json", content);
+    }
+
+    private void attach(String name, String type, String extension, String content) {
         if (lifecycle != null) {
-            lifecycle.addAttachment(name, "text/plain", ".txt", content.getBytes(StandardCharsets.UTF_8));
+            lifecycle.addAttachment(name, type, extension, content.getBytes(StandardCharsets.UTF_8));
         }
     }
 }

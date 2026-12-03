@@ -74,7 +74,7 @@ final class ReportRedaction {
         return asText(redact(value));
     }
 
-    private JsonNode redact(JsonNode value) {
+    JsonNode redact(JsonNode value) {
         if (value.isObject()) {
             ObjectNode safe = JSON.createObjectNode();
             value.properties().forEach(field -> {

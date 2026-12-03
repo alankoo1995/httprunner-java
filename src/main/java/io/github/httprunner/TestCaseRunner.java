@@ -145,71 +145,77 @@ public final class TestCaseRunner {
     private void runHttp(Step.HttpStep step, String baseUrl, Map<String, JsonNode> stepValues,
                          Map<String, JsonNode> session, CaseReport report, ReportRedaction redaction) {
         Variables variables = new Variables(stepValues);
-        Request request = request(step, baseUrl, variables, redaction);
-        StringBuilder summary = new StringBuilder(request.method());
-        for (String name : request.headers().names()) {
-            if (ReportRedaction.isSensitive(name)) {
-                summary.append('\n').append(redaction.text(name)).append(": ").append(ReportRedaction.MASK);
-            }
-        }
-        report.attach("HTTP 请求", summary.toString());
+        String path = variables.resolveText(step.path);
+        JsonNode requestBody = step.body == null ? null : variables.resolve(step.body);
+        Request request = request(step, baseUrl, variables, redaction, path, requestBody);
+        report.attachJson("HTTP 请求", HttpReportDetails.request(request, requestBody, redaction));
 
         ObjectNode result = JSON.createObjectNode();
-        try (Response response = client.newCall(request).execute()) {
-            result.put("status_code", BigInteger.valueOf(response.code()));
-            report.attach("HTTP 响应", "HTTP " + response.code());
-            ObjectNode headers = result.putObject("headers");
-            for (int index = 0; index < response.headers().size(); index++) {
-                String name = canonicalHeader(response.headers().name(index));
-                if (!headers.has(name)) {
-                    headers.put(name, response.headers().value(index));
-                }
-            }
-            result.set("body", readBody(response.body()));
-        } catch (IOException error) {
-            throw new IllegalStateException("HTTP request failed for " + requestTarget(request, redaction)
-                    + " (" + error.getClass().getSimpleName() + ")");
-        }
-        redaction.rememberFields(result);
-
-        Map<String, JsonNode> extracted = new LinkedHashMap<>();
-        step.extractions.forEach((name, expression) -> {
-            JsonNode value = query(expression, result, variables);
-            redaction.remember(name, value);
-            extracted.put(name, value);
-        });
-        session.putAll(extracted);
-        extracted.putAll(stepValues);
-        Variables validationVariables = new Variables(extracted);
-        for (Step.Equality assertion : step.assertions) {
-            JsonNode actual = query(assertion.expression, result, validationVariables);
-            JsonNode expected = validationVariables.resolve(assertion.expected);
-            if (!equal(expected, actual)) {
-                boolean sensitive = ReportRedaction.isSensitiveExpression(assertion.expression);
-                String expectedText = sensitive ? ReportRedaction.MASK : redaction.value(expected);
-                String actualText = sensitive ? ReportRedaction.MASK : redaction.value(actual);
-                String detail = "";
-                if (!sensitive && expectedText.equals(actualText) && !ReportRedaction.MASK.equals(expectedText)) {
-                    if (expected.isTextual() && !actual.isTextual()) {
-                        expectedText = JSON.getNodeFactory().textNode(expectedText).toString();
-                    } else if (actual.isTextual() && !expected.isTextual()) {
-                        actualText = JSON.getNodeFactory().textNode(actualText).toString();
-                    } else if (actual.isContainerNode() && expected.toString().equals(actual.toString())) {
-                        detail = " (nested JSON value types differ)";
+        ObjectNode responseDetails = null;
+        try {
+            try (Response received = client.newCall(request).execute()) {
+                responseDetails = HttpReportDetails.response(received, redaction);
+                result.put("status_code", BigInteger.valueOf(received.code()));
+                ObjectNode headers = result.putObject("headers");
+                for (int index = 0; index < received.headers().size(); index++) {
+                    String name = HttpReportDetails.canonicalHeader(received.headers().name(index));
+                    if (!headers.has(name)) {
+                        headers.put(name, received.headers().value(index));
                     }
                 }
-                throw new AssertionError(redaction.text(step.name) + " / " + redaction.text(assertion.message)
-                        + " (" + redaction.text(assertion.expression) + "): expected " + expectedText
-                        + ", actual " + actualText + detail);
+                result.set("body", readBody(received.body()));
+            } catch (IOException error) {
+                throw new IllegalStateException("HTTP request failed for " + requestTarget(request, redaction)
+                        + " (" + error.getClass().getSimpleName() + ")");
+            }
+            redaction.rememberFields(result);
+
+            Map<String, JsonNode> extracted = new LinkedHashMap<>();
+            step.extractions.forEach((name, expression) -> {
+                JsonNode value = query(expression, result, variables);
+                redaction.remember(name, value);
+                extracted.put(name, value);
+            });
+            session.putAll(extracted);
+            extracted.putAll(stepValues);
+            Variables validationVariables = new Variables(extracted);
+            for (Step.Equality assertion : step.assertions) {
+                JsonNode actual = query(assertion.expression, result, validationVariables);
+                JsonNode expected = validationVariables.resolve(assertion.expected);
+                if (!equal(expected, actual)) {
+                    boolean sensitive = ReportRedaction.isSensitiveExpression(assertion.expression);
+                    String expectedText = sensitive ? ReportRedaction.MASK : redaction.value(expected);
+                    String actualText = sensitive ? ReportRedaction.MASK : redaction.value(actual);
+                    String detail = "";
+                    if (!sensitive && expectedText.equals(actualText) && !ReportRedaction.MASK.equals(expectedText)) {
+                        if (expected.isTextual() && !actual.isTextual()) {
+                            expectedText = JSON.getNodeFactory().textNode(expectedText).toString();
+                        } else if (actual.isTextual() && !expected.isTextual()) {
+                            actualText = JSON.getNodeFactory().textNode(actualText).toString();
+                        } else if (actual.isContainerNode() && expected.toString().equals(actual.toString())) {
+                            detail = " (nested JSON value types differ)";
+                        }
+                    }
+                    throw new AssertionError(redaction.text(step.name) + " / " + redaction.text(assertion.message)
+                            + " (" + redaction.text(assertion.expression) + "): expected " + expectedText
+                            + ", actual " + actualText + detail);
+                }
+            }
+        } finally {
+            if (responseDetails != null) {
+                if (result.has("body")) {
+                    responseDetails.set("body", result.get("body"));
+                }
+                report.attachJson("HTTP 响应", redaction.redact(responseDetails).toPrettyString());
             }
         }
     }
 
     private static Request request(Step.HttpStep step, String baseUrl, Variables variables,
-                                   ReportRedaction redaction) {
-        String path = variables.resolveText(step.path);
-        JsonNode body = step.body == null ? NullNode.getInstance() : variables.resolve(step.body);
-        redaction.rememberFields(body);
+                                   ReportRedaction redaction, String path, JsonNode body) {
+        if (body != null) {
+            redaction.rememberFields(body);
+        }
         try {
             HttpUrl url = resolveUrl(baseUrl, path);
             if (url == null) {
@@ -231,7 +237,7 @@ public final class TestCaseRunner {
             headers.forEach(request::header);
 
             RequestBody requestBody = null;
-            if (step.body != null) {
+            if (body != null) {
                 MediaType contentType = headers.containsKey("Content-Type") ? null : APPLICATION_JSON;
                 requestBody = RequestBody.create(body.toString(), contentType);
             } else if ("POST".equals(step.method) || "PUT".equals(step.method) || "PATCH".equals(step.method)) {
@@ -260,16 +266,6 @@ public final class TestCaseRunner {
         HttpUrl origin = request.url().newBuilder("/")
                 .username("").password("").query(null).fragment(null).build();
         return redaction.text(request.method() + " " + origin);
-    }
-
-    private static String canonicalHeader(String name) {
-        StringBuilder canonical = new StringBuilder(name.length());
-        boolean upper = true;
-        for (char character : name.toCharArray()) {
-            canonical.append(upper ? Character.toUpperCase(character) : Character.toLowerCase(character));
-            upper = character == '-';
-        }
-        return canonical.toString();
     }
 
     private static String requestValue(JsonNode value) {
