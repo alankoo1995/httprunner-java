@@ -1,0 +1,22 @@
+---
+config:
+  name: "登录成功"
+  base_url: "$baseUrl"
+  export:
+  - "token"
+teststeps:
+- name: "创建会话"
+  request:
+    method: "POST"
+    url: "/sessions"
+  extract:
+    token: "body.token"
+  validate:
+  - eq:
+    - "status_code"
+    - 200
+    - "登录成功"
+  - eq:
+    - "body.token"
+    - "demo-token"
+    - "返回预期令牌"

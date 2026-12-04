@@ -4,42 +4,37 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.h2.jdbcx.JdbcDataSource;
+import org.testng.annotations.AfterClass;
+import org.testng.annotations.BeforeClass;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
+import org.testng.annotations.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
+import java.util.UUID;
 
-import static io.github.httprunner.Config.newConfig;
-import static io.github.httprunner.ParameterRow.row;
-import static io.github.httprunner.Step.newStep;
+import static io.github.httprunner.ExecutionParameters.named;
 import static java.util.Collections.singletonMap;
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.expectThrows;
+import static org.testng.Assert.assertTrue;
 
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class OrderFlowTest {
+public class OrderFlowTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String STOCK_SKU = "001";
     private static final String PREORDER_SKU = "0002, blue";
@@ -48,12 +43,19 @@ class OrderFlowTest {
     private static final String WRONG_PASSPHRASE = "fixture-wrong-passphrase";
     private static final String CONFIG_SECRET = "fixture-config-secret";
     private final List<RecordedRequest> requests = Collections.synchronizedList(new ArrayList<>());
+    private final JdbcDataSource database = new JdbcDataSource();
+    private Connection databaseKeeper;
     private HttpServer shop;
     private String baseUrl;
     private TestCase sharedOrder;
 
-    @BeforeAll
-    void startShop() throws IOException {
+    @BeforeClass
+    public void startShop() throws IOException, SQLException {
+        database.setURL("jdbc:h2:mem:" + UUID.randomUUID());
+        databaseKeeper = database.getConnection();
+        try (Statement statement = databaseKeeper.createStatement()) {
+            statement.execute("CREATE TABLE orders (order_id VARCHAR PRIMARY KEY, sku VARCHAR NOT NULL, status VARCHAR NOT NULL)");
+        }
         shop = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         shop.createContext("/", this::handleRequest);
         shop.start();
@@ -61,113 +63,151 @@ class OrderFlowTest {
         sharedOrder = placeOrder(orderConfig());
     }
 
-    @BeforeEach
-    void clearRequests() {
+    @BeforeMethod
+    public void resetShop() throws SQLException {
         requests.clear();
+        try (Statement statement = databaseKeeper.createStatement()) {
+            statement.executeUpdate("DELETE FROM orders");
+        }
     }
 
-    @AfterAll
-    void stopShop() {
+    @AfterClass(alwaysRun = true)
+    public void stopShop() throws SQLException {
         if (shop != null) {
             shop.stop(0);
+        }
+        if (databaseKeeper != null) {
+            databaseKeeper.close();
         }
     }
 
     @Test
-    @DisplayName("P0 下单并查询")
-    void passesLoginAndOrderValuesThroughTheRequests() {
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("sku", "SKU-PREORDER");
-        row.put("expectedStatus", Boolean.getBoolean("httprunner.wrongExpected") ? "CREATED" : "PENDING");
-        row.put("password", PASSWORD);
+    public void referenceStepCanOverrideVariablesAndExportItsHttpResult() {
+        Step loginStep = Step.of("登录").withVariables(singletonMap("buyer", "reference-buyer"))
+                .callRefCase(login());
+        TestCase testCase = TestCase.of(orderConfig().export("token"), loginStep);
+        TestCaseSummary result = new TestCaseRunner().execute(testCase, "组合步骤", singletonMap("password", PASSWORD));
 
-        new TestCaseRunner().run(sharedOrder, "预订订单", row);
+        result.throwIfFailed();
+        assertEquals(result.getExportedVariables().get("token").asText(), TOKEN);
+        assertEquals(requests.size(), 1);
+        assertEquals(requests.get(0).route, "POST /sessions");
+        assertEquals(requests.get(0).body.path("buyer").asText(), "reference-buyer");
+    }
+
+    @Test
+    public void verifiesPreorderWithTheBuiltInSqlStep() {
+        Step verifyStoredOrder = SqlStep.of("核对预订订单入库")
+                .query("SELECT sku AS \"sku\", status AS \"status\" FROM orders WHERE order_id = ?",
+                        "$orderId")
+                .extract().withJmesPath("rows[0].status", "storedStatus").validate()
+                .assertLengthEqual("rows", 1, "找到一条订单")
+                .assertEqual("rows[0].sku", "$sku", "入库 SKU")
+                .assertEqual("$storedStatus", "$expectedStatus", "入库订单状态");
+        TestCase order = placeOrder(orderConfig().withDataSource(database).export("storedStatus"), verifyStoredOrder);
+
+        TestCaseSummary result = new TestCaseRunner().execute(order, "预订订单入库", orderValues(PREORDER_SKU, "PENDING"));
+
+        result.throwIfFailed();
+        assertEquals(result.getExportedVariables().get("storedStatus").asText(), "PENDING");
+        assertRequestsFor(PREORDER_SKU);
+    }
+
+    @Test(description = "P0 下单并查询")
+    public void passesLoginAndOrderValuesThroughTheRequests() {
+        Map<String, Object> inputVariables = new LinkedHashMap<>();
+        inputVariables.put("sku", "SKU-PREORDER");
+        inputVariables.put("expectedStatus", Boolean.getBoolean("httprunner.wrongExpected") ? "CREATED" : "PENDING");
+        inputVariables.put("password", PASSWORD);
+
+        new TestCaseRunner().run(sharedOrder, "预订订单", inputVariables);
 
         List<RecordedRequest> received = new ArrayList<>(requests);
         List<String> routes = new ArrayList<>();
         for (RecordedRequest request : received) {
             routes.add(request.route);
         }
-        assertEquals(Arrays.asList("POST /sessions", "POST /orders", "GET /orders/ORD-73"), routes);
-        assertAll(
-                () -> assertEquals("p0-buyer", received.get(0).body.path("buyer").asText()),
-                () -> assertTrue(PASSWORD.equals(received.get(0).body.path("password").asText()),
-                        "登录请求应包含当前行的凭据"),
-                () -> assertEquals("SKU-PREORDER", received.get(1).body.path("sku").asText()),
-                () -> assertTrue(received.get(1).hasLoginToken, "创建订单应使用登录令牌"),
-                () -> assertTrue(received.get(2).hasLoginToken, "查询订单应使用登录令牌")
-        );
+        assertEquals(routes, Arrays.asList("POST /sessions", "POST /orders", "GET /orders/ORD-73"));
+        assertEquals(received.get(0).body.path("buyer").asText(), "p0-buyer");
+        assertTrue(PASSWORD.equals(received.get(0).body.path("password").asText()), "登录请求应包含当前行的凭据");
+        assertEquals(received.get(1).body.path("sku").asText(), "SKU-PREORDER");
+        assertTrue(received.get(1).hasLoginToken, "创建订单应使用登录令牌");
+        assertTrue(received.get(2).hasLoginToken, "查询订单应使用登录令牌");
     }
 
     @Test
-    void redactsCredentialsInFailedAssertions() {
-        Config config = newConfig("凭据断言 " + CONFIG_SECRET).setBaseURL(baseUrl)
+    public void showsOriginalValuesInFailedAssertions() {
+        Config config = Config.of("凭据断言 " + CONFIG_SECRET).baseUrl(baseUrl)
                 .withVariables(singletonMap("password", CONFIG_SECRET));
-        TestCase testCase = new TestCase(config, new Step[] {
-                newStep("验证登录凭据").POST("/sessions").validate()
+        TestCase testCase = TestCase.of(config,
+                Step.of("验证登录凭据").post("/sessions").validate()
                         .assertEqual("body.passphrases[0]", WRONG_PASSPHRASE, "凭据校验")
-        });
+        );
 
-        AssertionError failure = assertThrows(AssertionError.class,
-                () -> new TestCaseRunner().run(testCase, "过滤样例 " + CONFIG_SECRET, Collections.emptyMap()));
+        AssertionError failure = expectThrows(AssertionError.class,
+                () -> new TestCaseRunner().run(testCase, "凭据样例 " + CONFIG_SECRET, Collections.emptyMap()));
 
-        assertTrue(failure.getMessage().contains("expected [REDACTED], actual [REDACTED]"),
-                "失败断言应隐藏期望凭据和实际凭据");
+        assertTrue(failure.getMessage().contains("expected " + WRONG_PASSPHRASE + ", actual " + PASSWORD),
+                "失败断言应显示期望值和实际值");
     }
 
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("orderRows")
-    void runsTheSameOrderWithJunitParameters(String rowName, String sku, String expectedStatus) {
-        assertAll(
-                () -> new TestCaseRunner().run(sharedOrder, rowName, orderValues(sku, expectedStatus)),
-                () -> assertRequestsFor(sku));
+    @Test(dataProvider = "orderRows")
+    public void runsTheSameOrderWithTestNgParameters(String rowName, String sku, String expectedStatus) {
+        new TestCaseRunner().run(sharedOrder, rowName, orderValues(sku, expectedStatus));
+        assertRequestsFor(sku);
     }
 
-    static Stream<Arguments> orderRows() {
+    @DataProvider
+    public static Object[][] orderRows() {
         String preorderStatus = Boolean.getBoolean("httprunner.failJunit") ? "CREATED" : "PENDING";
-        return Stream.of(
-                Arguments.of("现货订单", STOCK_SKU, "CREATED"),
-                Arguments.of("预订订单", PREORDER_SKU, preorderStatus));
+        return new Object[][] {
+                {"现货订单", STOCK_SKU, "CREATED"},
+                {"预订订单", PREORDER_SKU, preorderStatus}
+        };
     }
 
-    @ParameterizedTest(name = "订单数据源 {0}")
-    @ValueSource(strings = {"inline", "csv"})
-    void runsOrderRowsFromFrameworkConfiguration(String source, @TempDir Path directory) throws IOException {
+    @DataProvider
+    public static Object[][] orderSources() {
+        return new Object[][] { {"inline"}, {"csv"} };
+    }
+
+    @Test(dataProvider = "orderSources")
+    public void runsOrderRowsFromFrameworkConfiguration(String source) throws IOException {
         String preorderStatus = Boolean.getBoolean("httprunner.fail." + source) ? "CREATED" : "PENDING";
         Config config = orderConfig();
         if ("inline".equals(source)) {
             config.withParameters(
-                    row("现货订单").with("sku", STOCK_SKU).with("expectedStatus", "CREATED"),
-                    row("预订订单").with("sku", PREORDER_SKU).with("expectedStatus", preorderStatus));
+                    named("现货订单").with("sku", STOCK_SKU).with("expectedStatus", "CREATED"),
+                    named("预订订单").with("sku", PREORDER_SKU).with("expectedStatus", preorderStatus));
+            new TestCaseRunner().run(placeOrder(config));
         } else {
-            Path csv = directory.resolve("orders.csv");
-            Files.write(csv, Arrays.asList("name,expectedStatus,sku",
-                    "现货订单,CREATED," + STOCK_SKU, "预订订单," + preorderStatus + ",\"" + PREORDER_SKU + "\""),
-                    StandardCharsets.UTF_8);
-            config.withParametersCsv(csv, "name", "sku", "expectedStatus");
+            Path csv = Files.createTempFile("orders-", ".csv");
+            try {
+                Files.write(csv, Arrays.asList("name,expectedStatus,sku",
+                        "现货订单,CREATED," + STOCK_SKU, "预订订单," + preorderStatus + ",\"" + PREORDER_SKU + "\""),
+                        StandardCharsets.UTF_8);
+                config.withParametersCsv(csv, "name", "sku", "expectedStatus");
+                new TestCaseRunner().run(placeOrder(config));
+            } finally {
+                Files.deleteIfExists(csv);
+            }
         }
-
-        assertAll(
-                () -> new TestCaseRunner().run(placeOrder(config)),
-                () -> assertRequestsFor(STOCK_SKU, PREORDER_SKU));
+        assertRequestsFor(STOCK_SKU, PREORDER_SKU);
     }
 
     private void assertRequestsFor(String... skus) {
-        assertEquals(skus.length * 3, requests.size());
+        assertEquals(requests.size(), skus.length * 3);
         for (int index = 0; index < skus.length; index++) {
             RecordedRequest login = requests.get(index * 3);
             RecordedRequest create = requests.get(index * 3 + 1);
             RecordedRequest query = requests.get(index * 3 + 2);
             String sku = skus[index];
-            assertAll(
-                    () -> assertEquals("POST /sessions", login.route),
-                    () -> assertEquals("POST /orders", create.route),
-                    () -> assertEquals("GET /orders/" + orderId(sku), query.route),
-                    () -> assertEquals(sku, create.body.path("sku").asText()),
-                    () -> assertEquals("unassigned", create.previousOrder,
-                            "这一行开始时，订单号应为配置默认值"),
-                    () -> assertTrue(create.hasLoginToken && query.hasLoginToken, "订单请求应携带登录令牌")
-            );
+            assertEquals(login.route, "POST /sessions");
+            assertEquals(create.route, "POST /orders");
+            assertEquals(query.route, "GET /orders/" + orderId(sku));
+            assertEquals(create.body.path("sku").asText(), sku);
+            assertEquals(create.previousOrder, "unassigned", "这一行开始时，订单号应为配置默认值");
+            assertTrue(create.hasLoginToken && query.hasLoginToken, "订单请求应携带登录令牌");
         }
     }
 
@@ -182,31 +222,30 @@ class OrderFlowTest {
         Map<String, String> defaults = new LinkedHashMap<>();
         defaults.put("password", PASSWORD);
         defaults.put("orderId", "unassigned");
-        return newConfig("P0 下单并查询").setBaseURL(baseUrl).withVariables(defaults);
+        return Config.of("P0 下单并查询").baseUrl(baseUrl).withVariables(defaults);
     }
 
-    private TestCase placeOrder(Config config) {
-        return new TestCase(
-                config,
-                new Step[] {
-                        newStep("登录")
-                                .withVariables(singletonMap("buyer", "p0-buyer"))
-                                .callRefCase(login())
-                                .export("token"),
-                        newStep("创建订单")
-                                .POST("/orders")
-                                .withHeaders(createOrderHeaders())
-                                .withBody(singletonMap("sku", "$sku"))
-                                .extract().withJmesPath("body.id", "orderId")
-                                .validate().assertEqual("status_code", 201, "订单创建成功"),
-                        newStep("查询订单并验证状态")
-                                .GET("/orders/$orderId")
-                                .withHeaders(singletonMap("Authorization", "Bearer $token"))
-                                .validate()
-                                .assertEqual("status_code", 200, "订单查询成功")
-                                .assertEqual("body.status", "$expectedStatus", "订单状态符合预期")
-                }
-        );
+    private TestCase placeOrder(Config config, Step... afterCreate) {
+        List<Step> steps = new ArrayList<>(Arrays.asList(
+                Step.of("登录")
+                    .withVariables(singletonMap("buyer", "p0-buyer"))
+                    .callRefCase(login())
+                    .export("token"),
+                Step.of("创建订单")
+                    .post("/orders")
+                    .withHeaders(createOrderHeaders())
+                    .withBody(singletonMap("sku", "$sku"))
+                    .extract().withJmesPath("body.id", "orderId")
+                    .validate().assertEqual("status_code", 201, "订单创建成功")));
+        Collections.addAll(steps, afterCreate);
+        steps.add(Step.of("查询订单并验证状态")
+                    .get("/orders/$orderId")
+                    .withHeader("Authorization", "Bearer $token")
+                    .validate()
+                    .assertEqual("status_code", 200, "订单查询成功")
+                    .assertEqual("body.id", "$orderId", "订单号符合预期")
+                    .assertEqual("body.status", "$expectedStatus", "订单状态符合预期"));
+        return TestCase.of(config, steps.toArray(new Step[0]));
     }
 
     private static Map<String, String> createOrderHeaders() {
@@ -220,17 +259,15 @@ class OrderFlowTest {
         Map<String, String> credentials = new LinkedHashMap<>();
         credentials.put("buyer", "$buyer");
         credentials.put("password", "$password");
-        return new TestCase(
-                newConfig("登录").setBaseURL(baseUrl)
+        return TestCase.of(
+                Config.of("登录").baseUrl(baseUrl)
                         .withVariables(singletonMap("buyer", "standalone-buyer"))
-                        .exportVars("token"),
-                new Step[] {
-                        newStep("获取登录令牌")
-                                .POST("/sessions")
-                                .withBody(credentials)
-                                .extract().withJmesPath("body.token", "token")
-                                .validate().assertEqual("status_code", 200, "登录成功")
-                }
+                        .export("token"),
+                Step.of("获取登录令牌")
+                        .post("/sessions")
+                        .withBody(credentials)
+                        .extract().withJmesPath("body.token", "token")
+                        .validate().assertEqual("status_code", 200, "登录成功")
         );
     }
 
@@ -249,13 +286,16 @@ class OrderFlowTest {
                     sendJson(exchange, 200, session);
                     return;
                 case "POST /orders":
-                    sendJson(exchange, 201, singletonMap("id", orderId(body.path("sku").asText())));
+                    String sku = body.path("sku").asText();
+                    String id = orderId(sku);
+                    persistOrder(id, sku);
+                    sendJson(exchange, 201, singletonMap("id", id));
                     return;
                 case "GET /orders/ORD-74":
-                    sendJson(exchange, 200, singletonMap("status", "CREATED"));
+                    sendJson(exchange, 200, orderDetails("ORD-74", "CREATED"));
                     return;
                 case "GET /orders/ORD-73":
-                    sendJson(exchange, 200, singletonMap("status", "PENDING"));
+                    sendJson(exchange, 200, orderDetails("ORD-73", "PENDING"));
                     return;
                 default:
                     sendJson(exchange, 404, singletonMap("error", "unknown route"));
@@ -263,6 +303,25 @@ class OrderFlowTest {
         } finally {
             exchange.close();
         }
+    }
+
+    private void persistOrder(String id, String sku) throws IOException {
+        try (Connection connection = database.getConnection();
+             PreparedStatement statement = connection.prepareStatement("INSERT INTO orders (order_id, sku, status) VALUES (?, ?, ?)")) {
+            statement.setString(1, id);
+            statement.setString(2, sku);
+            statement.setString(3, STOCK_SKU.equals(sku) ? "CREATED" : "PENDING");
+            statement.executeUpdate();
+        } catch (SQLException error) {
+            throw new IOException("Could not persist fixture order", error);
+        }
+    }
+
+    private static Map<String, String> orderDetails(String id, String status) {
+        Map<String, String> details = new LinkedHashMap<>();
+        details.put("id", id);
+        details.put("status", status);
+        return details;
     }
 
     private static String orderId(String sku) {

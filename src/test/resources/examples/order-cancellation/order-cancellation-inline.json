@@ -1,0 +1,175 @@
+{
+    "config": {
+        "name": "客户取消已创建的现货订单",
+        "variables": {
+            "sku": "stock"
+        },
+        "base_url": "https://example.test"
+    },
+    "teststeps": [
+        {
+            "name": "登录并取得令牌",
+            "variables": {
+                "baseUrl": "https://example.test"
+            },
+            "testcase": {
+                "config": {
+                    "name": "登录成功",
+                    "base_url": "$baseUrl",
+                    "export": [
+                        "token"
+                    ]
+                },
+                "teststeps": [
+                    {
+                        "name": "创建会话",
+                        "request": {
+                            "method": "POST",
+                            "url": "/sessions"
+                        },
+                        "extract": {
+                            "token": "body.token"
+                        },
+                        "validate": [
+                            {
+                                "eq": [
+                                    "status_code",
+                                    200,
+                                    "登录成功"
+                                ]
+                            },
+                            {
+                                "eq": [
+                                    "body.token",
+                                    "demo-token",
+                                    "返回预期令牌"
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "name": "创建现货订单",
+            "request": {
+                "method": "POST",
+                "url": "/orders/$sku",
+                "headers": {
+                    "Authorization": "Bearer $token"
+                }
+            },
+            "extract": {
+                "orderId": "body.id"
+            },
+            "validate": [
+                {
+                    "eq": [
+                        "status_code",
+                        201,
+                        "订单创建成功"
+                    ]
+                },
+                {
+                    "regex_match": [
+                        "body.id",
+                        "^order-.+$",
+                        "新订单号符合示例服务的格式"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "确认订单可取消",
+            "request": {
+                "method": "GET",
+                "url": "/orders/$orderId",
+                "headers": {
+                    "Authorization": "Bearer $token"
+                }
+            },
+            "validate": [
+                {
+                    "eq": [
+                        "status_code",
+                        200,
+                        "找到订单"
+                    ]
+                },
+                {
+                    "eq": [
+                        "body.status",
+                        "CREATED",
+                        "订单处于已创建状态"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "取消该订单",
+            "request": {
+                "method": "DELETE",
+                "url": "/orders/$orderId",
+                "headers": {
+                    "Authorization": "Bearer $token"
+                }
+            },
+            "validate": [
+                {
+                    "eq": [
+                        "status_code",
+                        204,
+                        "取消请求成功"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "确认同一订单已取消",
+            "request": {
+                "method": "GET",
+                "url": "/orders/$orderId",
+                "headers": {
+                    "Authorization": "Bearer ${token}"
+                }
+            },
+            "validate": [
+                {
+                    "eq": [
+                        "status_code",
+                        200,
+                        "取消后仍能查询订单"
+                    ]
+                },
+                {
+                    "startswith": [
+                        "headers.\"Content-Type\"",
+                        "application/json",
+                        "查询返回 JSON"
+                    ]
+                },
+                {
+                    "eq": [
+                        "body.id",
+                        "$orderId",
+                        "查询的是刚才创建的订单"
+                    ]
+                },
+                {
+                    "eq": [
+                        "body.sku",
+                        "$sku",
+                        "商品与下单时一致"
+                    ]
+                },
+                {
+                    "eq": [
+                        "body.status",
+                        "CANCELLED",
+                        "订单状态已变为已取消"
+                    ]
+                }
+            ]
+        }
+    ]
+}

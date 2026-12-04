@@ -19,7 +19,7 @@ final class ParameterCsv {
     private ParameterCsv() {
     }
 
-    static List<ParameterRow> read(Path path, String rowNameColumn, String[] columns) {
+    static List<ExecutionParameters> read(Path path, String rowNameColumn, String[] columns) {
         List<CSVRecord> records = readRecords(path);
         if (records.isEmpty()) {
             throw new IllegalArgumentException("Parameter CSV has no header");
@@ -48,13 +48,13 @@ final class ParameterCsv {
             }
         }
 
-        List<ParameterRow> rows = new ArrayList<>(data.size());
+        List<ExecutionParameters> parameterSets = new ArrayList<>(data.size());
         for (CSVRecord record : data) {
-            ParameterRow row = ParameterRow.row(field(record, rowNameIndex));
-            selected.forEach((name, position) -> row.with(name, field(record, position)));
-            rows.add(row);
+            ExecutionParameters parameterSet = ExecutionParameters.named(field(record, rowNameIndex));
+            selected.forEach((name, position) -> parameterSet.with(name, field(record, position)));
+            parameterSets.add(parameterSet);
         }
-        return rows;
+        return parameterSets;
     }
 
     private static List<CSVRecord> readRecords(Path path) {

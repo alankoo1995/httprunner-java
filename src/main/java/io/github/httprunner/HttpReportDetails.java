@@ -2,7 +2,6 @@ package io.github.httprunner;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import okhttp3.Cookie;
 import okhttp3.Headers;
 import okhttp3.HttpUrl;
 import okhttp3.Request;
@@ -16,26 +15,14 @@ final class HttpReportDetails {
     private HttpReportDetails() {
     }
 
-    static String request(Request request, JsonNode body, ReportRedaction redaction) {
-        rememberRequestCredentials(request, redaction);
+    static String request(Request request, JsonNode body) {
         HttpUrl url = request.url();
         ObjectNode query = JSON.createObjectNode();
         url.queryParameterNames().forEach(name -> putValues(query, name, url.queryParameterValues(name)));
-        redaction.rememberFields(query);
-
-        HttpUrl.Builder safeUrl = url.newBuilder().username("").password("").query(null).fragment(null);
-        List<String> segments = url.pathSegments();
-        for (int index = 0; index < segments.size(); index++) {
-            String segment = segments.get(index);
-            String safeSegment = redaction.text(segment);
-            if (!segment.equals(safeSegment)) {
-                safeUrl.setPathSegment(index, safeSegment);
-            }
-        }
 
         ObjectNode details = JSON.createObjectNode();
         details.put("method", request.method());
-        details.put("url", safeUrl.toString());
+        details.put("url", url.newBuilder().query(null).fragment(null).build().toString());
         details.set("query", query);
         ObjectNode headers = headers(request.headers());
         if (request.body() != null && request.body().contentType() != null && !headers.has("Content-Type")) {
@@ -45,41 +32,17 @@ final class HttpReportDetails {
         if (body != null) {
             details.set("body", body);
         }
-        return redaction.redact(details).toPrettyString();
+        return details.toPrettyString();
     }
 
-    static ObjectNode response(Response response, ReportRedaction redaction) {
+    static ObjectNode response(Response response) {
         ObjectNode headers = headers(response.headers());
-        redaction.rememberFields(headers);
-        for (Cookie cookie : Cookie.parseAll(response.request().url(), response.headers())) {
-            redaction.remember("cookie", JSON.getNodeFactory().textNode(cookie.value()));
-        }
         ObjectNode details = JSON.createObjectNode();
         details.put("status_code", response.code());
         details.put("status_message", response.message());
         details.put("protocol", response.protocol().toString());
         details.set("headers", headers);
         return details;
-    }
-
-    private static void rememberRequestCredentials(Request request, ReportRedaction redaction) {
-        redaction.remember("password", JSON.getNodeFactory().textNode(request.url().password()));
-        for (String header : new String[] {"Authorization", "Proxy-Authorization"}) {
-            for (String value : request.headers(header)) {
-                int separator = value.indexOf(' ');
-                if (separator >= 0) {
-                    redaction.remember(header, JSON.getNodeFactory().textNode(value.substring(separator + 1).trim()));
-                }
-            }
-        }
-        for (String header : request.headers("Cookie")) {
-            for (String cookie : header.split(";")) {
-                int separator = cookie.indexOf('=');
-                if (separator >= 0) {
-                    redaction.remember("cookie", JSON.getNodeFactory().textNode(cookie.substring(separator + 1).trim()));
-                }
-            }
-        }
     }
 
     private static ObjectNode headers(Headers headers) {

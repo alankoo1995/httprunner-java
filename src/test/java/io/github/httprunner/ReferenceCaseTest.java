@@ -3,9 +3,9 @@ package io.github.httprunner;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -16,36 +16,37 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static io.github.httprunner.Config.newConfig;
-import static io.github.httprunner.Step.newStep;
 import static io.github.httprunner.Variables.JSON;
 import static java.util.Collections.emptyMap;
 import static java.util.Collections.singletonMap;
-import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertTrue;
 
-class ReferenceCaseTest {
+public class ReferenceCaseTest {
     private final List<String> received = Collections.synchronizedList(new ArrayList<>());
     private HttpServer server;
     private String baseUrl;
 
-    @BeforeEach
-    void startServer() throws IOException {
+    @BeforeMethod
+    public void startServer() throws IOException {
+        received.clear();
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::respond);
         server.start();
         baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    @AfterEach
-    void stopServer() {
-        server.stop(0);
+    @AfterMethod(alwaysRun = true)
+    public void stopServer() {
+        if (server != null) {
+            server.stop(0);
+            server = null;
+        }
     }
 
     @Test
-    void runsTheSameLoginAloneAndWithTwoParentIdentities() {
+    public void runsTheSameLoginAloneAndWithTwoParentIdentities() {
         TestCase login = login();
         TestCaseRunner runner = new TestCaseRunner();
         runner.run(login, "单独登录", emptyMap());
@@ -53,61 +54,78 @@ class ReferenceCaseTest {
         TestCase parent = parent(login, "reviewer");
         runner.run(parent, "两次登录", variables("buyer", "buyer", "role", "parent-input"));
 
-        assertEquals(Arrays.asList(
+        assertEquals(received, Arrays.asList(
                 "/prepare standalone default", "/login standalone local standalone",
-                "/prepare buyer parent-input", "/login buyer local standalone",
-                "/prepare reviewer parent-input", "/login reviewer local standalone",
+                "/prepare buyer parent-input", "/login buyer local buyer",
+                "/prepare reviewer parent-input", "/login reviewer local reviewer",
                 "/orders Bearer token-reviewer <nil>"
-        ), received);
+        ));
     }
 
     @Test
-    void exportsValuesFromTheFailedLoginAndStopsTheParent() {
-        CaseResult result = new TestCaseRunner().execute(parent(login(), "rejected"), "审核员登录失败",
+    public void resolvesTheConfiguredBaseUrlFromCallInputs() {
+        TestCase child = TestCase.of(
+                Config.of("查询").baseUrl("$endpoint")
+                        .withVariables(singletonMap("endpoint", "$target")),
+                Step.of("查询订单").get("/orders")
+        );
+        TestCase parent = TestCase.of(
+                Config.of("父用例"),
+                Step.of("调用查询").withVariables(singletonMap("target", baseUrl)).callRefCase(child)
+        );
+        TestCaseRunner runner = new TestCaseRunner();
+
+        runner.run(child, "独立查询", singletonMap("target", baseUrl));
+        runner.run(parent);
+
+        assertEquals(received, Arrays.asList("/orders null null", "/orders null null"));
+    }
+
+    @Test
+    public void exportsValuesFromTheFailedLoginAndStopsTheParent() {
+        TestCaseSummary result = new TestCaseRunner().execute(parent(login(), "rejected"), "审核员登录失败",
                 singletonMap("buyer", "buyer"));
 
-        assertAll(
-                () -> assertFalse(result.isSuccessful()),
-                () -> assertTrue(result.getFailure() instanceof AssertionError),
-                () -> assertTrue(result.getFailure().getMessage().contains("expected 200, actual 403")),
-                () -> assertEquals("token-rejected", result.getExportedVariables().get("token").asText()),
-                () -> assertEquals("prepared-rejected", result.getExportedVariables().get("prepared").asText()),
-                () -> assertTrue(result.getExportedVariables().get("missing").isNull()),
-                () -> assertTrue(result.getExportedVariables().get("childOnly").isNull()),
-                () -> assertEquals(Arrays.asList(
-                        "/prepare buyer parent-default", "/login buyer local standalone",
-                        "/prepare rejected parent-default", "/login rejected local standalone"
-                ), received)
-        );
+        assertFalse(result.isSuccessful());
+        assertTrue(result.getFailure() instanceof AssertionError);
+        assertTrue(result.getFailure().getMessage().contains("expected 200, actual 403"));
+        assertEquals(result.getExportedVariables().get("token").asText(), "token-rejected");
+        assertEquals(result.getExportedVariables().get("prepared").asText(), "prepared-rejected");
+        assertTrue(result.getExportedVariables().get("missing").isNull());
+        assertTrue(result.getExportedVariables().get("childOnly").isNull());
+        assertEquals(received, Arrays.asList(
+                "/prepare buyer parent-default", "/login buyer local buyer",
+                "/prepare rejected parent-default", "/login rejected local rejected"
+        ));
         if (Boolean.getBoolean("httprunner.failReference")) {
             result.throwIfFailed();
         }
     }
 
     private TestCase login() {
-        return new TestCase(newConfig("登录").setBaseURL(baseUrl)
+        return TestCase.of(Config.of("登录").baseUrl(baseUrl)
                 .withVariables(variables("buyer", "standalone", "role", "default", "initialBuyer", "$buyer",
                         "childOnly", "default-only"))
-                .exportVars("token", "childOnly"), new Step[] {
-                newStep("准备登录").POST("/prepare").withBody(variables("buyer", "$buyer", "role", "$role"))
+                .export("token", "childOnly"),
+                Step.of("准备登录").post("/prepare").withBody(variables("buyer", "$buyer", "role", "$role"))
                         .extract().withJmesPath("body.prepared", "prepared"),
-                newStep("获取登录令牌").withVariables(singletonMap("role", "local"))
-                        .POST("/login").withBody(variables("buyer", "$buyer", "role", "$role", "initial", "$initialBuyer"))
+                Step.of("获取登录令牌").withVariables(singletonMap("role", "local"))
+                        .post("/login").withBody(variables("buyer", "$buyer", "role", "$role", "initial", "$initialBuyer"))
                         .extract().withJmesPath("body.token", "token")
                         .validate().assertEqual("status_code", 200, "登录成功")
-        });
+        );
     }
 
     private TestCase parent(TestCase login, String reviewer) {
-        return new TestCase(newConfig("双账号登录").setBaseURL(baseUrl)
+        return TestCase.of(Config.of("双账号登录").baseUrl(baseUrl)
                 .withVariables(variables("buyer", "parent-default", "role", "parent-default"))
-                .exportVars("token", "prepared", "missing", "childOnly"), new Step[] {
-                newStep("买家登录").callRefCase(login),
-                newStep("审核员登录").withVariables(singletonMap("buyer", reviewer))
+                .export("token", "prepared", "missing", "childOnly"),
+                Step.of("买家登录").callRefCase(login),
+                Step.of("审核员登录").withVariables(singletonMap("buyer", reviewer))
                         .callRefCase(login).export("prepared", "missing"),
-                newStep("使用最后的令牌").GET("/orders")
+                Step.of("使用最后的令牌").get("/orders")
                         .withHeaders(variables("Authorization", "Bearer $token", "X-Missing", "$missing"))
-        });
+        );
     }
 
     private void respond(HttpExchange exchange) throws IOException {

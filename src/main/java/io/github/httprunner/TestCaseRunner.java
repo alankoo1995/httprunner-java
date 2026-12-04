@@ -1,62 +1,67 @@
 package io.github.httprunner;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.burt.jmespath.JmesPathException;
-import io.burt.jmespath.jackson.JacksonRuntime;
-import io.qameta.allure.AllureLifecycle;
-import okhttp3.HttpUrl;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
+import io.github.httprunner.internal.report.CaseReport;
 
-import java.io.IOException;
-import java.math.BigDecimal;
-import java.math.BigInteger;
+import javax.sql.DataSource;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
-import java.util.stream.Collectors;
-import java.util.stream.StreamSupport;
-
-import static io.github.httprunner.Variables.JSON;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 public final class TestCaseRunner {
-    private static final MediaType APPLICATION_JSON = MediaType.get("application/json; charset=utf-8");
-    // Go converts numbers returned directly by a query, while numbers inside a JSON object stay JSON values.
-    private static final ObjectReader RESPONSE_JSON = JSON.reader().with(
-            DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS,
-            DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    private final Supplier<? extends Report> reportFactory;
 
-    private final OkHttpClient client = new OkHttpClient();
-    private final JacksonRuntime jmesPath = new JacksonRuntime();
-
-    /** Runs a named row in a fresh session. A failed step stops the run. */
-    public void run(TestCase testCase, String rowName, Map<String, ?> row) {
-        execute(testCase, rowName, row).throwIfFailed();
+    /** Uses the built-in Allure report. */
+    public TestCaseRunner() {
+        this.reportFactory = null;
     }
 
-    /** Runs the configured data rows in order, then propagates any failures. */
-    public void run(TestCase testCase) {
-        if (!testCase.config.hasParameters()) {
-            run(testCase, testCase.config.name, Collections.emptyMap());
+    /** Uses a caller-provided factory that supplies a fresh report for every execution. */
+    public TestCaseRunner(Supplier<? extends Report> reportFactory) {
+        this.reportFactory = Objects.requireNonNull(reportFactory, "reportFactory");
+    }
+
+    private Report createReport() {
+        return reportFactory == null ? CaseReport.current()
+                : Objects.requireNonNull(reportFactory.get(), "reportFactory returned null");
+    }
+
+
+    /** Runs a case with the supplied input variables in a fresh session. */
+    public void run(ITestCase source, String rowName, Map<String, ?> inputVariables) {
+        execute(source, rowName, inputVariables).throwIfFailed();
+    }
+
+    /** Runs the configured parameter sets in order, then propagates any failures. */
+    public void run(ITestCase source) {
+        TestCase testCase = source.getTestCase();
+        Config config = testCase.config.get();
+        List<ExecutionParameters> parameterSets = config.parameterSets();
+        if (parameterSets.isEmpty()) {
+            execute(testCase, config, config.name, Collections.emptyMap(), createReport()).throwIfFailed();
             return;
         }
+        if (reportFactory == null) {
+            CaseReport.withStandaloneRows(createRowReport ->
+                    runParameterSets(testCase, config, parameterSets, createRowReport));
+        } else {
+            runParameterSets(testCase, config, parameterSets, identity -> createReport());
+        }
+    }
 
-        AllureLifecycle lifecycle = new AllureLifecycle();
-        CaseResult firstFailure = null;
-        int rowIndex = 0;
-        for (ParameterRow row : testCase.config.parameterRows()) {
-            CaseReport report = CaseReport.standalone(lifecycle, testCase.config.parameterSource() + ":" + rowIndex++);
-            CaseResult result = execute(testCase, row.name, row.values, report);
+    private void runParameterSets(TestCase testCase, Config config, List<ExecutionParameters> parameterSets,
+                                  Function<String, ? extends Report> createRowReport) {
+        TestCaseSummary firstFailure = null;
+        int parameterSetIndex = 0;
+        for (ExecutionParameters parameterSet : parameterSets) {
+            String identity = config.parameterSource() + ":" + parameterSetIndex++;
+            Report report = createRowReport.apply(identity);
+            TestCaseSummary result = execute(testCase, config, parameterSet.name, parameterSet.values, report);
             if (!result.isSuccessful()) {
                 if (firstFailure == null) {
                     firstFailure = result;
@@ -71,23 +76,24 @@ public final class TestCaseRunner {
     }
 
     /** Returns declared exports even when a step fails. */
-    public CaseResult execute(TestCase testCase, String rowName, Map<String, ?> row) {
-        return execute(testCase, rowName, row, CaseReport.current());
+    public TestCaseSummary execute(ITestCase source, String rowName, Map<String, ?> inputVariables) {
+        TestCase testCase = source.getTestCase();
+        return execute(testCase, testCase.config.get(), rowName, inputVariables, createReport());
     }
 
-    private CaseResult execute(TestCase testCase, String rowName, Map<String, ?> row, CaseReport report) {
-        ReportRedaction redaction = new ReportRedaction();
+    private TestCaseSummary execute(TestCase testCase, Config config, String rowName, Map<String, ?> inputVariables,
+                               Report report) {
         Map<String, JsonNode> session = new LinkedHashMap<>();
         Throwable failure = null;
         try {
-            redaction.rememberFields(JSON.valueToTree(row));
-            redaction.rememberFields(JSON.valueToTree(testCase.config.variables));
-            report.start(redaction.text(testCase.config.name), redaction.text(rowName));
-            session.putAll(Variables.merge(Collections.emptyMap(), row));
-            session.forEach(redaction::remember);
-            Map<String, JsonNode> defaults = caseDefaults(testCase.config, redaction);
-            String baseUrl = new Variables(defaults).resolveText(testCase.config.baseUrl);
-            runCase(testCase, defaults, baseUrl, session, report, redaction);
+            report.start(config.name, rowName);
+            Map<String, JsonNode> defaults = Variables.resolveConfig(config.variables, inputVariables);
+            inputVariables.keySet().forEach(name -> session.put(name, defaults.get(name)));
+            if (report instanceof CaseReport) {
+                ((CaseReport) report).attachTestCaseYaml(() -> TestCaseYaml.toYaml(TestCase.of(config, testCase.steps)));
+            }
+            String baseUrl = new Variables(defaults).resolveText(config.baseUrl);
+            runCase(testCase, defaults, baseUrl, config.dataSource, session, report);
         } catch (RuntimeException | AssertionError error) {
             failure = error;
         } catch (Error error) {
@@ -97,249 +103,44 @@ public final class TestCaseRunner {
             report.finish(failure);
         }
         Map<String, JsonNode> exports = new LinkedHashMap<>();
-        testCase.config.exports.forEach(name -> export(exports, session, name));
-        return new CaseResult(exports, failure);
+        config.exports.forEach(name -> export(exports, session, name));
+        return new TestCaseSummary(exports, failure);
     }
 
-    private static Map<String, JsonNode> caseDefaults(Config config, ReportRedaction redaction) {
-        Map<String, JsonNode> defaults = Variables.merge(Collections.emptyMap(), config.variables);
-        defaults.forEach(redaction::remember);
-        return defaults;
-    }
-
-    private void runCase(TestCase testCase, Map<String, JsonNode> defaults, String baseUrl,
-                         Map<String, JsonNode> session, CaseReport report, ReportRedaction redaction) {
+    private void runCase(TestCase testCase, Map<String, JsonNode> defaults, String baseUrl, DataSource dataSource,
+                         Map<String, JsonNode> session, Report report) {
         for (Step step : testCase.steps) {
-            Runnable execute = () -> {
-                Map<String, JsonNode> inherited = new LinkedHashMap<>(defaults);
-                inherited.putAll(session);
-                Map<String, JsonNode> stepValues = Variables.merge(inherited, step.variables);
-                stepValues.forEach(redaction::remember);
-                if (step instanceof Step.ReferenceStep) {
-                    runReference((Step.ReferenceStep) step, stepValues, session, report, redaction);
-                } else {
-                    runHttp((Step.HttpStep) step, baseUrl, stepValues, session, report, redaction);
-                }
-            };
-            report.step(redaction.text(step.name), execute);
+            runReportedStep(step, defaults, baseUrl, dataSource, session, report);
         }
     }
 
-    private void runReference(Step.ReferenceStep reference, Map<String, JsonNode> inputs,
-                              Map<String, JsonNode> parent, CaseReport report, ReportRedaction redaction) {
-        Map<String, JsonNode> defaults = caseDefaults(reference.child.config, redaction);
-        String baseUrl = new Variables(defaults).resolveText(reference.child.config.baseUrl);
+    private void runReportedStep(Step step, Map<String, JsonNode> defaults, String baseUrl, DataSource dataSource,
+                                 Map<String, JsonNode> session, Report report) {
+        report.step(step.name(), () -> {
+            Map<String, JsonNode> inherited = new LinkedHashMap<>(defaults);
+            inherited.putAll(session);
+            Map<String, JsonNode> inputs = Variables.merge(inherited, step.variables());
+            StepContext context = new StepContext(baseUrl, dataSource, inputs, session, report,
+                    (child, exports) -> runChildCase(child, exports, inputs, session, report));
+            step.execute(context);
+        });
+    }
+
+    private void runChildCase(TestCase testCase, List<String> exports, Map<String, JsonNode> inputs,
+                              Map<String, JsonNode> parent, Report report) {
+        Config config = testCase.config.get();
+        Map<String, JsonNode> defaults = Variables.resolveChildConfig(config.variables, inputs);
+        String baseUrl = new Variables(defaults).resolveText(config.baseUrl);
         Map<String, JsonNode> child = new LinkedHashMap<>(inputs);
         try {
-            runCase(reference.child, defaults, baseUrl, child, report, redaction);
+            runCase(testCase, defaults, baseUrl, config.dataSource, child, report);
         } finally {
-            reference.child.config.exports.forEach(name -> export(parent, child, name));
-            reference.exports.forEach(name -> export(parent, child, name));
+            config.exports.forEach(name -> export(parent, child, name));
+            exports.forEach(name -> export(parent, child, name));
         }
     }
 
     private static void export(Map<String, JsonNode> parent, Map<String, JsonNode> child, String name) {
         parent.put(name, child.getOrDefault(name, NullNode.getInstance()));
-    }
-
-    private void runHttp(Step.HttpStep step, String baseUrl, Map<String, JsonNode> stepValues,
-                         Map<String, JsonNode> session, CaseReport report, ReportRedaction redaction) {
-        Variables variables = new Variables(stepValues);
-        String path = variables.resolveText(step.path);
-        JsonNode requestBody = step.body == null ? null : variables.resolve(step.body);
-        Request request = request(step, baseUrl, variables, redaction, path, requestBody);
-        report.attachJson("HTTP 请求", HttpReportDetails.request(request, requestBody, redaction));
-
-        ObjectNode result = JSON.createObjectNode();
-        ObjectNode responseDetails = null;
-        try {
-            try (Response received = client.newCall(request).execute()) {
-                responseDetails = HttpReportDetails.response(received, redaction);
-                result.put("status_code", BigInteger.valueOf(received.code()));
-                ObjectNode headers = result.putObject("headers");
-                for (int index = 0; index < received.headers().size(); index++) {
-                    String name = HttpReportDetails.canonicalHeader(received.headers().name(index));
-                    if (!headers.has(name)) {
-                        headers.put(name, received.headers().value(index));
-                    }
-                }
-                result.set("body", readBody(received.body()));
-            } catch (IOException error) {
-                throw new IllegalStateException("HTTP request failed for " + requestTarget(request, redaction)
-                        + " (" + error.getClass().getSimpleName() + ")");
-            }
-            redaction.rememberFields(result);
-
-            Map<String, JsonNode> extracted = new LinkedHashMap<>();
-            step.extractions.forEach((name, expression) -> {
-                JsonNode value = query(expression, result, variables);
-                redaction.remember(name, value);
-                extracted.put(name, value);
-            });
-            session.putAll(extracted);
-            extracted.putAll(stepValues);
-            Variables validationVariables = new Variables(extracted);
-            for (Step.Equality assertion : step.assertions) {
-                JsonNode actual = query(assertion.expression, result, validationVariables);
-                JsonNode expected = validationVariables.resolve(assertion.expected);
-                if (!equal(expected, actual)) {
-                    boolean sensitive = ReportRedaction.isSensitiveExpression(assertion.expression);
-                    String expectedText = sensitive ? ReportRedaction.MASK : redaction.value(expected);
-                    String actualText = sensitive ? ReportRedaction.MASK : redaction.value(actual);
-                    String detail = "";
-                    if (!sensitive && expectedText.equals(actualText) && !ReportRedaction.MASK.equals(expectedText)) {
-                        if (expected.isTextual() && !actual.isTextual()) {
-                            expectedText = JSON.getNodeFactory().textNode(expectedText).toString();
-                        } else if (actual.isTextual() && !expected.isTextual()) {
-                            actualText = JSON.getNodeFactory().textNode(actualText).toString();
-                        } else if (actual.isContainerNode() && expected.toString().equals(actual.toString())) {
-                            detail = " (nested JSON value types differ)";
-                        }
-                    }
-                    throw new AssertionError(redaction.text(step.name) + " / " + redaction.text(assertion.message)
-                            + " (" + redaction.text(assertion.expression) + "): expected " + expectedText
-                            + ", actual " + actualText + detail);
-                }
-            }
-        } finally {
-            if (responseDetails != null) {
-                if (result.has("body")) {
-                    responseDetails.set("body", result.get("body"));
-                }
-                report.attachJson("HTTP 响应", redaction.redact(responseDetails).toPrettyString());
-            }
-        }
-    }
-
-    private static Request request(Step.HttpStep step, String baseUrl, Variables variables,
-                                   ReportRedaction redaction, String path, JsonNode body) {
-        if (body != null) {
-            redaction.rememberFields(body);
-        }
-        try {
-            HttpUrl url = resolveUrl(baseUrl, path);
-            if (url == null) {
-                throw new IllegalArgumentException();
-            }
-            HttpUrl.Builder urlBuilder = url.newBuilder();
-            Map<String, JsonNode> parameters = new TreeMap<>();
-            step.parameters.forEach((name, expression) ->
-                    parameters.put(variables.resolveText(name), variables.resolve(expression)));
-            parameters.forEach((name, value) -> urlBuilder.addQueryParameter(name, requestValue(value)));
-            Request.Builder request = new Request.Builder().url(urlBuilder.build());
-            Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-            step.headers.forEach((key, expression) -> {
-                String name = variables.resolveText(key);
-                JsonNode value = variables.resolve(expression);
-                redaction.remember(name, value);
-                headers.put(name, requestValue(value));
-            });
-            headers.forEach(request::header);
-
-            RequestBody requestBody = null;
-            if (body != null) {
-                MediaType contentType = headers.containsKey("Content-Type") ? null : APPLICATION_JSON;
-                requestBody = RequestBody.create(body.toString(), contentType);
-            } else if ("POST".equals(step.method) || "PUT".equals(step.method) || "PATCH".equals(step.method)) {
-                requestBody = RequestBody.create(new byte[0], null);
-            }
-            return request.method(step.method, requestBody).build();
-        } catch (IllegalArgumentException error) {
-            throw new IllegalArgumentException("Invalid HTTP request configuration");
-        }
-    }
-
-    private static HttpUrl resolveUrl(String baseUrl, String path) {
-        HttpUrl absolute = HttpUrl.parse(path);
-        if (absolute != null || baseUrl.isEmpty()) {
-            return absolute;
-        }
-        HttpUrl base = HttpUrl.get(baseUrl);
-        if (path.startsWith("//")) {
-            return base.resolve(path);
-        }
-        String prefix = base.encodedPath().replaceAll("/+$", "");
-        return base.resolve(prefix + "/" + path.replaceFirst("^/+", ""));
-    }
-
-    private static String requestTarget(Request request, ReportRedaction redaction) {
-        HttpUrl origin = request.url().newBuilder("/")
-                .username("").password("").query(null).fragment(null).build();
-        return redaction.text(request.method() + " " + origin);
-    }
-
-    private static String requestValue(JsonNode value) {
-        if (value.isFloatingPointNumber()) {
-            // Go request values use float64. Converting first also bounds the expanded decimal string.
-            return BigDecimal.valueOf(value.doubleValue()).stripTrailingZeros().toPlainString();
-        }
-        if (value.isNull()) {
-            return "<nil>";
-        }
-        if (value.isArray()) {
-            return StreamSupport.stream(value.spliterator(), false)
-                    .map(TestCaseRunner::requestValue).collect(Collectors.joining(" ", "[", "]"));
-        }
-        if (value.isObject()) {
-            return value.properties().stream().sorted(Map.Entry.comparingByKey())
-                    .map(field -> field.getKey() + ":" + requestValue(field.getValue()))
-                    .collect(Collectors.joining(" ", "map[", "]"));
-        }
-        return Variables.asText(value);
-    }
-
-    private static JsonNode readBody(ResponseBody body) throws IOException {
-        if (body == null) {
-            return JSON.getNodeFactory().textNode("");
-        }
-        String content = body.string();
-        try {
-            JsonNode parsed = RESPONSE_JSON.readTree(content);
-            return parsed == null || parsed.isMissingNode() ? JSON.getNodeFactory().textNode(content) : parsed;
-        } catch (JsonProcessingException error) {
-            return JSON.getNodeFactory().textNode(content);
-        }
-    }
-
-    private JsonNode query(String expression, JsonNode result, Variables variables) {
-        boolean interpolated = expression.indexOf('$') >= 0;
-        JsonNode resolved = interpolated ? variables.resolve(expression) : JSON.getNodeFactory().textNode(expression);
-        if (!resolved.isTextual()) {
-            return resolved;
-        }
-        expression = resolved.textValue();
-        boolean referencesResponse = expression.contains("body") || expression.contains("headers")
-                || expression.contains("status_code");
-        if (!referencesResponse && (interpolated || expression.matches("[A-Za-z_][A-Za-z_0-9]*"))) {
-            return resolved;
-        }
-        try {
-            JsonNode value = jmesPath.compile(expression).search(result);
-            return value == null || value.isMissingNode() ? NullNode.getInstance() : value;
-        } catch (JmesPathException error) {
-            throw new IllegalArgumentException("Invalid JMESPath expression");
-        }
-    }
-
-    private static boolean equal(JsonNode expected, JsonNode actual) {
-        if (expected.isIntegralNumber() && actual.isIntegralNumber()) {
-            return expected.bigIntegerValue().equals(actual.bigIntegerValue());
-        }
-        if (expected.isIntegralNumber() && actual.isFloatingPointNumber()) {
-            double value = actual.doubleValue();
-            return value >= -0x1.0p63 && value < 0x1.0p63
-                    && expected.bigIntegerValue().equals(BigInteger.valueOf((long) value));
-        }
-        if (expected.isFloatingPointNumber() && actual.isNumber()) {
-            return expected.doubleValue() == actual.doubleValue();
-        }
-        if (expected.isIntegralNumber() && actual.isTextual()) {
-            long codePoint = expected.longValue();
-            boolean valid = expected.canConvertToLong() && codePoint >= 0 && codePoint <= Character.MAX_CODE_POINT
-                    && !(codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE);
-            String rune = valid ? new String(Character.toChars((int) codePoint)) : "\uFFFD";
-            return rune.equals(actual.textValue());
-        }
-        return expected.equals(actual);
     }
 }
