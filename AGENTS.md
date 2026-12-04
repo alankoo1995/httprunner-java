@@ -2,6 +2,11 @@
 
 使用 JDK 8（`1.8`）开发、编译和运行测试。macOS 上用 `/usr/libexec/java_home -F -v 1.8` 设置 `JAVA_HOME`，并把 `$JAVA_HOME/bin` 放在 `PATH` 首位。构建工具、插件和依赖须支持 Java 8。
 
+## 接口设计
+
+面向接口(interface)编程
+组合优于继承
+
 ## Agent skills
 
 ### Issue tracker
