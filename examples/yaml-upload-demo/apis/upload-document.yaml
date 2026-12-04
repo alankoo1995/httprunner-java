@@ -1,0 +1,9 @@
+name: 上传文档
+request:
+  method: POST
+  url: /upload/
+  upload:
+    document: '@"$uploadFile";type=text/plain;filename=report.txt'
+    note: '$note'
+validate:
+  - eq: [status_code, 204, 上传成功]

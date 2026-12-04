@@ -1,0 +1,11 @@
+config:
+  name: 上传报告
+  base_url: http://localhost:8080
+  variables:
+    uploadFile: fixtures/report.txt
+
+teststeps:
+  - name: 上传报告文件
+    api: apis/upload-document.yaml
+    variables:
+      note: regression-test
