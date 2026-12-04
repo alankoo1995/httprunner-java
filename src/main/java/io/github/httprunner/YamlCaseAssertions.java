@@ -54,9 +54,9 @@ final class YamlCaseAssertions {
         return assertions;
     }
 
-    static void merge(HttpStep request, JsonNode step, JsonNode api, String location) {
-        List<StepAssertion> overrides = read(step.path("validate"), location + ".validate");
-        List<StepAssertion> defaults = read(api.path("validate"), location + ".api.validate");
+    static void merge(HttpStep request, JsonNode step, JsonNode api, String stepLocation, String apiLocation) {
+        List<StepAssertion> overrides = read(step.path("validate"), stepLocation + ".validate");
+        List<StepAssertion> defaults = read(api.path("validate"), apiLocation + ".validate");
         if (!step.hasNonNull("validate") || !api.hasNonNull("validate")) {
             request.assertions.addAll(overrides);
             request.assertions.addAll(defaults);

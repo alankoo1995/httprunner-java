@@ -2,6 +2,7 @@ package io.github.httprunner;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -56,6 +57,10 @@ public final class HttpStep implements Step {
             return step.options(path);
         }
 
+        public HttpStep callRefApi(Path path) {
+            return step.callRefApi(path);
+        }
+
         public HttpStep callRefApi(IAPI source) {
             return step.callRefApi(source);
         }
@@ -68,6 +73,7 @@ public final class HttpStep implements Step {
     Map<String, ?> parameters = Collections.emptyMap();
     Map<String, String> headers = Collections.emptyMap();
     Object body;
+    Map<String, ?> upload = Collections.emptyMap();
     Map<String, String> cookies = Collections.emptyMap();
     Map<String, ?> apiVariables = Collections.emptyMap();
     boolean goWireFormat;
@@ -86,7 +92,7 @@ public final class HttpStep implements Step {
         Map<String, Object> variables = new LinkedHashMap<>(this.variables);
         variables.putAll(overrides);
         HttpStep copy = new HttpStep(name, variables, method, path);
-        copy.withParameters(parameters).withHeaders(headers).withBody(body);
+        copy.withParameters(parameters).withHeaders(headers).withBody(body).withUpload(upload);
         copy.apiVariables = new LinkedHashMap<>(apiVariables);
         copy.cookies = new LinkedHashMap<>(cookies);
         copy.goWireFormat = goWireFormat;
@@ -135,6 +141,12 @@ public final class HttpStep implements Step {
 
     public HttpStep withBody(Object body) {
         this.body = body;
+        return this;
+    }
+
+    /** Sets multipart fields. Prefix file paths with @ to send them as files. */
+    public HttpStep withUpload(Map<String, ?> fields) {
+        upload = new LinkedHashMap<>(fields);
         return this;
     }
 

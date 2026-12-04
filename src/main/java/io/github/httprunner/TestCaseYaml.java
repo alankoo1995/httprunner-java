@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -30,7 +31,16 @@ public final class TestCaseYaml {
 
     /** Returns the default loader for executable YAML definitions. */
     public static TestCaseYamlLoader loader() {
+        return fileLoader();
+    }
+
+    static YamlCaseLoader fileLoader() {
         return new YamlCaseLoader(YAML.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+    }
+
+    /** Loads case files and discovers cases recursively in supplied directories. */
+    public static List<TestCase> load(Path... paths) {
+        return fileLoader().load(paths);
     }
 
     /** Loads a case from YAML text. Paths resolve from the current directory. */

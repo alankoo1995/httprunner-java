@@ -115,6 +115,7 @@ final class TestCaseDefinition {
         public final Map<String, String> headers;
         public final Map<String, ?> params;
         public final Map<String, String> cookies;
+        public final Map<String, ?> upload;
         public final BigDecimal timeout;
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public final Object body;
@@ -125,6 +126,7 @@ final class TestCaseDefinition {
             headers = request.headers;
             params = request.parameters;
             cookies = request.cookies;
+            upload = request.upload;
             timeout = request.timeoutMillis == 0 ? null : BigDecimal.valueOf(request.timeoutMillis, 3);
             body = request.body;
         }

@@ -1,11 +1,16 @@
 package io.github.httprunner;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.node.MissingNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -16,8 +21,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Logger;
 
 final class YamlCaseLoader implements TestCaseYamlLoader {
+    private static final Logger LOG = Logger.getLogger(YamlCaseLoader.class.getName());
     private final ObjectReader reader;
 
     YamlCaseLoader(ObjectReader reader) {
@@ -26,7 +33,7 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
 
     @Override
     public TestCase fromYaml(String yaml) {
-        return new Load(projectRoot(Paths.get("").toAbsolutePath())).testCase(parse(yaml, "YAML"), "YAML");
+        return new Load(projectRoot(Paths.get("").toAbsolutePath())).testCase(parse(yaml, "YAML", reader, "YAML"), "YAML");
     }
 
     @Override
@@ -35,11 +42,62 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
         return new Load(projectRoot(absolute.getParent())).fileCase(absolute);
     }
 
-    private JsonNode parse(String yaml, String location) {
+    List<TestCase> load(Path... paths) {
+        List<TestCase> cases = new ArrayList<>();
+        for (Path path : paths) {
+            discover(path, cases, true);
+        }
+        if (cases.isEmpty()) {
+            throw invalid("test cases", "no valid .yaml, .yml or .json cases found");
+        }
+        return Collections.unmodifiableList(cases);
+    }
+
+    private void discover(Path path, List<TestCase> cases, boolean root) {
+        if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            List<Path> children = new ArrayList<>();
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(path)) {
+                stream.forEach(children::add);
+            } catch (IOException | DirectoryIteratorException error) {
+                throw new IllegalArgumentException("Cannot list test cases in " + path, error);
+            }
+            Collections.sort(children);
+            for (Path child : children) {
+                if (!root || !child.getFileName().toString().startsWith(".")
+                        || !Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+                    discover(child, cases, false);
+                }
+            }
+        } else if (isDefinition(path)) {
+            try {
+                cases.add(fromYaml(path));
+            } catch (IllegalArgumentException error) {
+                LOG.warning("Skipping test case " + path + ": " + error.getMessage());
+            }
+        }
+    }
+
+    Api fileApi(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
+        JsonNode definition = new Load(projectRoot(absolute.getParent())).read(absolute);
+        return new Api(apiStep(definition, MissingNode.getInstance(), "", Collections.emptyMap(),
+                Collections.emptyMap(), 0, absolute.toString(), absolute.toString()));
+    }
+
+    private static boolean isDefinition(Path path) {
+        Path filename = path.getFileName();
+        if (filename == null) {
+            return false;
+        }
+        String name = filename.toString();
+        return name.endsWith(".yaml") || name.endsWith(".yml") || name.endsWith(".json");
+    }
+
+    private static JsonNode parse(String content, String location, ObjectReader reader, String format) {
         try {
-            return object(reader.readTree(yaml.startsWith("\ufeff") ? yaml.substring(1) : yaml), location);
+            return object(reader.readTree(content.startsWith("\ufeff") ? content.substring(1) : content), location);
         } catch (IOException error) {
-            throw new IllegalArgumentException(location + ": invalid YAML", error);
+            throw new IllegalArgumentException(location + ": invalid " + format, error);
         }
     }
 
@@ -81,12 +139,16 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
         }
 
         private JsonNode read(Path file) {
-            String name = file.getFileName().toString();
-            if (!name.endsWith(".yaml") && !name.endsWith(".yml") && !name.endsWith(".json")) {
+            if (!isDefinition(file)) {
                 throw invalid(file.toString(), "expected .yaml, .yml or .json");
             }
             try {
-                return parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8), file.toString());
+                String content = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                if (file.getFileName().toString().endsWith(".json")) {
+                    return parse(content, file.toString(),
+                            Variables.JSON.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS), "JSON");
+                }
+                return parse(content, file.toString(), reader, "YAML");
             } catch (IOException error) {
                 throw new IllegalArgumentException("Cannot read " + file, error);
             }
@@ -137,16 +199,7 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
             Map<String, Object> variables = values(node.path("variables"), location + ".variables");
             if (node.hasNonNull("api")) {
                 JsonNode api = reference(node.get("api"), location + ".api");
-                fields(api, location + ".api", "name", "variables", "request", "extract", "validate", "export", "path");
-                if (name.isEmpty()) {
-                    name = optionalText(api.path("name"), "", location + ".api.name");
-                }
-                HttpStep request = request(name, variables, api.path("request"), headers, requestTimeout, location + ".api.request");
-                request.apiVariables = values(api.path("variables"), location + ".api.variables");
-                request.extractions.putAll(extractions(api, location + ".api"));
-                request.extractions.putAll(extractions(node, location));
-                YamlCaseAssertions.merge(request, node, api, location);
-                return request;
+                return apiStep(api, node, name, variables, headers, requestTimeout, location + ".api", location);
             }
             if (node.hasNonNull("testcase")) {
                 if (node.hasNonNull("extract") || node.hasNonNull("validate")) {
@@ -213,10 +266,22 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
         }
     }
 
+    private static HttpStep apiStep(JsonNode api, JsonNode overrides, String name, Map<String, Object> variables,
+                                    Map<String, String> headers, long requestTimeout, String location, String callLocation) {
+        fields(api, location, "name", "variables", "request", "extract", "validate", "export", "path");
+        String stepName = name.isEmpty() ? optionalText(api.path("name"), "", location + ".name") : name;
+        HttpStep request = request(stepName, variables, api.path("request"), headers, requestTimeout, location + ".request");
+        request.apiVariables = values(api.path("variables"), location + ".variables");
+        request.extractions.putAll(extractions(api, location));
+        request.extractions.putAll(extractions(overrides, callLocation));
+        YamlCaseAssertions.merge(request, overrides, api, callLocation, location);
+        return request;
+    }
+
     private static HttpStep request(String name, Map<String, Object> variables, JsonNode node,
                                     Map<String, String> headers, long requestTimeout, String location) {
         fields(node, location, "method", "url", "params", "headers", "cookies", "body", "json", "data", "timeout",
-                "allow_redirects");
+                "allow_redirects", "upload");
         String method = text(node.path("method"), location + ".method").toUpperCase(Locale.ROOT);
         switch (method) {
             case "GET": case "HEAD": case "POST": case "PUT": case "DELETE": case "OPTIONS": case "PATCH":
@@ -235,6 +300,9 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
         strings(node.path("headers"), location + ".headers").forEach(request::withHeader);
         request.cookies = strings(node.path("cookies"), location + ".cookies");
         request.withParameters(values(node.path("params"), location + ".params"));
+        Map<String, Object> upload = values(node.path("upload"), location + ".upload");
+        upload.replaceAll((field, value) -> value instanceof String ? ((String) value).trim() : value);
+        request.withUpload(upload);
         request.timeoutMillis = timeout(node.path("timeout"), location + ".timeout");
         if (request.timeoutMillis == 0) {
             request.timeoutMillis = requestTimeout;

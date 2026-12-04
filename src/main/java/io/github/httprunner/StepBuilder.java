@@ -1,6 +1,7 @@
 package io.github.httprunner;
 
 import javax.sql.DataSource;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -65,6 +66,10 @@ public final class StepBuilder {
 
     public ReferenceStep callRefCase(ITestCase child) {
         return new ReferenceStep(name, variables, child.getTestCase());
+    }
+
+    public HttpStep callRefApi(Path path) {
+        return callRefApi(Api.fromPath(path));
     }
 
     public HttpStep callRefApi(IAPI source) {

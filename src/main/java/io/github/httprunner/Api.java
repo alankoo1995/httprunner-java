@@ -1,5 +1,6 @@
 package io.github.httprunner;
 
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
 
@@ -19,12 +20,17 @@ public final class Api implements IAPI {
         this(definition.request);
     }
 
+    /** Loads a reusable API definition from a .yaml, .yml or .json file. */
+    public static Api fromPath(Path path) {
+        return TestCaseYaml.fileLoader().fileApi(path);
+    }
+
     @Override
     public Api toApi() {
         return this;
     }
 
     HttpStep step(String name, Map<String, ?> variables) {
-        return definition.copy(name, variables);
+        return definition.copy(definition.goWireFormat && name.isEmpty() ? definition.name() : name, variables);
     }
 }

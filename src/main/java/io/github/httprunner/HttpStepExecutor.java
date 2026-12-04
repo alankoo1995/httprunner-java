@@ -46,13 +46,18 @@ final class HttpStepExecutor {
         Variables variables = new Variables(stepValues);
         ResponseObject responseObject = new ResponseObject(step.name, step.extractions, step.assertions, stepValues);
         String path = variables.resolveText(step.path);
-        JsonNode requestBody = step.body == null ? null : variables.resolve(step.body);
+        JsonNode upload = step.upload.isEmpty() ? null : variables.resolve(step.upload);
+        if (upload != null && ("GET".equals(step.method) || "HEAD".equals(step.method))) {
+            throw new IllegalArgumentException(step.method + " multipart uploads are not supported by the HTTP client");
+        }
+        JsonNode requestBody = upload != null || step.body == null ? null : variables.resolve(step.body);
+        RequestBody multipart = upload == null ? null : MultipartUpload.body(upload);
         JsonNode stepBase = stepValues.get("base_url");
         String requestBase = step.goWireFormat && stepBase != null && stepBase.isTextual()
                 ? stepBase.textValue() : baseUrl;
-        Request configured = request(step, requestBase, variables, path, requestBody);
+        Request configured = request(step, requestBase, variables, path, requestBody, multipart);
         Request request = step.goWireFormat ? cookies.apply(configured) : configured;
-        report.attachJson("HTTP 请求", HttpReportDetails.request(request, requestBody));
+        report.attachJson("HTTP 请求", HttpReportDetails.request(request, upload == null ? requestBody : upload));
 
         ObjectNode result = JSON.createObjectNode();
         ObjectNode responseDetails = null;
@@ -95,7 +100,7 @@ final class HttpStepExecutor {
     }
 
     private static Request request(HttpStep step, String baseUrl, Variables variables,
-                                   String path, JsonNode body) {
+                                   String path, JsonNode body, RequestBody multipart) {
         try {
             HttpUrl url = resolveUrl(baseUrl, path);
             if (url == null) {
@@ -122,6 +127,9 @@ final class HttpStepExecutor {
             Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             step.headers.forEach((key, expression) -> {
                 String name = variables.resolveText(key);
+                if (multipart != null && "Content-Type".equalsIgnoreCase(name)) {
+                    return;
+                }
                 JsonNode value = variables.resolve(expression);
                 if (!step.goWireFormat || !name.startsWith(":")) {
                     headers.put(name, Variables.formatGoValue(value));
@@ -139,11 +147,13 @@ final class HttpStepExecutor {
             }
             headers.forEach(request::header);
 
-            RequestBody requestBody = null;
-            if (body != null) {
-                requestBody = requestBody(body, headers.get("Content-Type"), step.goWireFormat);
-            } else if ("POST".equals(step.method) || "PUT".equals(step.method) || "PATCH".equals(step.method)) {
-                requestBody = RequestBody.create(new byte[0], null);
+            RequestBody requestBody = multipart;
+            if (multipart == null) {
+                if (body != null) {
+                    requestBody = requestBody(body, headers.get("Content-Type"), step.goWireFormat);
+                } else if ("POST".equals(step.method) || "PUT".equals(step.method) || "PATCH".equals(step.method)) {
+                    requestBody = RequestBody.create(new byte[0], null);
+                }
             }
             return request.method(step.method, requestBody).build();
         } catch (IllegalArgumentException error) {

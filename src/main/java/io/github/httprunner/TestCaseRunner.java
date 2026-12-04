@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import io.github.httprunner.internal.report.CaseReport;
 
 import javax.sql.DataSource;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +33,32 @@ public final class TestCaseRunner {
     }
 
 
+    /** Discovers and runs cases from YAML or JSON files and directories. */
+    public void runYaml(Path... paths) {
+        List<TestCase> cases = TestCaseYaml.load(paths);
+        if (reportFactory == null) {
+            CaseReport.withStandaloneRows(createRowReport -> runYamlCases(cases, createRowReport));
+        } else {
+            runYamlCases(cases, identity -> createReport());
+        }
+    }
+
+    private void runYamlCases(List<TestCase> cases, Function<String, ? extends Report> createRowReport) {
+        for (int index = 0; index < cases.size(); index++) {
+            TestCase testCase = cases.get(index);
+            Config config = testCase.config.get();
+            List<ExecutionParameters> parameterSets = config.parameterSets();
+            String caseIdentity = "file:" + index;
+            if (parameterSets.isEmpty()) {
+                execute(testCase, config, config.name, Collections.emptyMap(), createRowReport.apply(caseIdentity))
+                        .throwIfFailed();
+            } else {
+                runParameterSets(testCase, config, parameterSets,
+                        row -> createRowReport.apply(caseIdentity + ":" + row), true);
+            }
+        }
+    }
+
     /** Runs a case with the supplied input variables in a fresh session. */
     public void run(ITestCase source, String rowName, Map<String, ?> inputVariables) {
         execute(source, rowName, inputVariables).throwIfFailed();
@@ -48,14 +75,14 @@ public final class TestCaseRunner {
         }
         if (reportFactory == null) {
             CaseReport.withStandaloneRows(createRowReport ->
-                    runParameterSets(testCase, config, parameterSets, createRowReport));
+                    runParameterSets(testCase, config, parameterSets, createRowReport, false));
         } else {
-            runParameterSets(testCase, config, parameterSets, identity -> createReport());
+            runParameterSets(testCase, config, parameterSets, identity -> createReport(), false);
         }
     }
 
     private void runParameterSets(TestCase testCase, Config config, List<ExecutionParameters> parameterSets,
-                                  Function<String, ? extends Report> createRowReport) {
+                                  Function<String, ? extends Report> createRowReport, boolean failFast) {
         TestCaseSummary firstFailure = null;
         int parameterSetIndex = 0;
         for (ExecutionParameters parameterSet : parameterSets) {
@@ -63,6 +90,9 @@ public final class TestCaseRunner {
             Report report = createRowReport.apply(identity);
             TestCaseSummary result = execute(testCase, config, parameterSet.name, parameterSet.values, report);
             if (!result.isSuccessful()) {
+                if (failFast) {
+                    result.throwIfFailed();
+                }
                 if (firstFailure == null) {
                     firstFailure = result;
                 } else {
