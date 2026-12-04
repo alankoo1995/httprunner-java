@@ -93,7 +93,7 @@ public final class TestCaseRunner {
                 ((CaseReport) report).attachTestCaseYaml(() -> TestCaseYaml.toYaml(TestCase.of(config, testCase.steps)));
             }
             String baseUrl = new Variables(defaults).resolveText(config.baseUrl);
-            runCase(testCase, defaults, baseUrl, config.dataSource, session, report);
+            runCase(testCase, defaults, baseUrl, config.dataSource, session, report, new SessionCookies());
         } catch (RuntimeException | AssertionError error) {
             failure = error;
         } catch (Error error) {
@@ -108,32 +108,32 @@ public final class TestCaseRunner {
     }
 
     private void runCase(TestCase testCase, Map<String, JsonNode> defaults, String baseUrl, DataSource dataSource,
-                         Map<String, JsonNode> session, Report report) {
+                         Map<String, JsonNode> session, Report report, SessionCookies cookies) {
         for (Step step : testCase.steps) {
-            runReportedStep(step, defaults, baseUrl, dataSource, session, report);
+            runReportedStep(step, defaults, baseUrl, dataSource, session, report, cookies);
         }
     }
 
     private void runReportedStep(Step step, Map<String, JsonNode> defaults, String baseUrl, DataSource dataSource,
-                                 Map<String, JsonNode> session, Report report) {
+                                 Map<String, JsonNode> session, Report report, SessionCookies cookies) {
         report.step(step.name(), () -> {
             Map<String, JsonNode> inherited = new LinkedHashMap<>(defaults);
             inherited.putAll(session);
             Map<String, JsonNode> inputs = Variables.merge(inherited, step.variables());
-            StepContext context = new StepContext(baseUrl, dataSource, inputs, session, report,
-                    (child, exports) -> runChildCase(child, exports, inputs, session, report));
+            StepContext context = new StepContext(baseUrl, dataSource, inputs, session, report, cookies,
+                    (child, exports) -> runChildCase(child, exports, inputs, session, report, cookies));
             step.execute(context);
         });
     }
 
     private void runChildCase(TestCase testCase, List<String> exports, Map<String, JsonNode> inputs,
-                              Map<String, JsonNode> parent, Report report) {
+                              Map<String, JsonNode> parent, Report report, SessionCookies cookies) {
         Config config = testCase.config.get();
         Map<String, JsonNode> defaults = Variables.resolveChildConfig(config.variables, inputs);
         String baseUrl = new Variables(defaults).resolveText(config.baseUrl);
         Map<String, JsonNode> child = new LinkedHashMap<>(inputs);
         try {
-            runCase(testCase, defaults, baseUrl, config.dataSource, child, report);
+            runCase(testCase, defaults, baseUrl, config.dataSource, child, report, cookies);
         } finally {
             config.exports.forEach(name -> export(parent, child, name));
             exports.forEach(name -> export(parent, child, name));

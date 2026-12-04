@@ -18,12 +18,16 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 import java.io.IOException;
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
 import java.math.BigInteger;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
 
 import static io.github.httprunner.Variables.JSON;
 
@@ -38,18 +42,27 @@ final class HttpStepExecutor {
     private final JacksonRuntime jmesPath = new JacksonRuntime();
 
     void run(HttpStep step, String baseUrl, Map<String, JsonNode> stepValues,
-             Map<String, JsonNode> session, Report report) {
+             Map<String, JsonNode> session, Report report, SessionCookies cookies) {
         Variables variables = new Variables(stepValues);
         ResponseObject responseObject = new ResponseObject(step.name, step.extractions, step.assertions, stepValues);
         String path = variables.resolveText(step.path);
         JsonNode requestBody = step.body == null ? null : variables.resolve(step.body);
-        Request request = request(step, baseUrl, variables, path, requestBody);
+        JsonNode stepBase = stepValues.get("base_url");
+        String requestBase = step.goWireFormat && stepBase != null && stepBase.isTextual()
+                ? stepBase.textValue() : baseUrl;
+        Request configured = request(step, requestBase, variables, path, requestBody);
+        Request request = step.goWireFormat ? cookies.apply(configured) : configured;
         report.attachJson("HTTP 请求", HttpReportDetails.request(request, requestBody));
 
         ObjectNode result = JSON.createObjectNode();
         ObjectNode responseDetails = null;
         try {
-            try (Response received = client.newCall(request).execute()) {
+            OkHttpClient requestClient = step.timeoutMillis == 0 ? client
+                    : client.newBuilder().callTimeout(step.timeoutMillis, TimeUnit.MILLISECONDS).build();
+            try (Response received = requestClient.newCall(request).execute()) {
+                if (step.goWireFormat) {
+                    cookies.save(received);
+                }
                 responseDetails = HttpReportDetails.response(received);
                 result.put("status_code", BigInteger.valueOf(received.code()));
                 result.put("proto", responseProtocol(received.protocol().toString()));
@@ -60,9 +73,9 @@ final class HttpStepExecutor {
                         headers.put(name, received.headers().value(index));
                     }
                 }
-                ObjectNode cookies = result.putObject("cookies");
+                ObjectNode responseCookies = result.putObject("cookies");
                 for (Cookie cookie : Cookie.parseAll(received.request().url(), received.headers())) {
-                    cookies.put(cookie.name(), cookie.value());
+                    responseCookies.put(cookie.name(), cookie.value());
                 }
                 result.set("body", readBody(received.body()));
             } catch (IOException error) {
@@ -92,26 +105,82 @@ final class HttpStepExecutor {
             Map<String, JsonNode> parameters = new TreeMap<>();
             step.parameters.forEach((name, expression) ->
                     parameters.put(variables.resolveText(name), variables.resolve(expression)));
-            parameters.forEach((name, value) -> urlBuilder.addQueryParameter(name, Variables.formatGoValue(value)));
-            Request.Builder request = new Request.Builder().url(urlBuilder.build());
+            if (step.goWireFormat && !parameters.isEmpty()) {
+                String encodedParams = parameters.entrySet().stream()
+                        .map(field -> encodeQueryField(field.getKey(), field.getValue()))
+                        .collect(Collectors.joining("&"));
+                String query = url.encodedQuery();
+                urlBuilder.encodedQuery(query == null || query.isEmpty() ? encodedParams : query + "&" + encodedParams);
+            } else {
+                parameters.forEach((name, value) -> urlBuilder.addQueryParameter(name, Variables.formatGoValue(value)));
+            }
+            HttpUrl target = urlBuilder.build();
+            if (step.goWireFormat && (target.encodedQuery() == null || target.encodedQuery().isEmpty())) {
+                target = target.newBuilder().encodedPath(target.encodedPath().replaceFirst("/+$", "") + "/").build();
+            }
+            Request.Builder request = new Request.Builder().url(target);
             Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             step.headers.forEach((key, expression) -> {
                 String name = variables.resolveText(key);
                 JsonNode value = variables.resolve(expression);
-                headers.put(name, Variables.formatGoValue(value));
+                if (!step.goWireFormat || !name.startsWith(":")) {
+                    headers.put(name, Variables.formatGoValue(value));
+                }
             });
+            if (!step.cookies.isEmpty()) {
+                StringBuilder cookies = new StringBuilder(headers.getOrDefault("Cookie", ""));
+                step.cookies.forEach((name, value) -> {
+                    if (cookies.length() > 0) {
+                        cookies.append("; ");
+                    }
+                    cookies.append(name).append('=').append(variables.resolveText(value));
+                });
+                headers.put("Cookie", cookies.toString());
+            }
             headers.forEach(request::header);
 
             RequestBody requestBody = null;
             if (body != null) {
-                MediaType contentType = headers.containsKey("Content-Type") ? null : APPLICATION_JSON;
-                requestBody = RequestBody.create(body.toString(), contentType);
+                requestBody = requestBody(body, headers.get("Content-Type"), step.goWireFormat);
             } else if ("POST".equals(step.method) || "PUT".equals(step.method) || "PATCH".equals(step.method)) {
                 requestBody = RequestBody.create(new byte[0], null);
             }
             return request.method(step.method, requestBody).build();
         } catch (IllegalArgumentException error) {
             throw new IllegalArgumentException("Invalid HTTP request configuration");
+        }
+    }
+
+    private static RequestBody requestBody(JsonNode body, String contentType, boolean goWireFormat) {
+        if (goWireFormat) {
+            if (body.isTextual()) {
+                return RequestBody.create(body.textValue(), null);
+            }
+            if (!body.isContainerNode()) {
+                throw new IllegalArgumentException("Unexpected Go request body type");
+            }
+        }
+        if (goWireFormat && body.isObject() && contentType != null
+                && contentType.startsWith("application/x-www-form-urlencoded")) {
+            String form = body.properties().stream().sorted(Map.Entry.comparingByKey())
+                    .map(field -> encodeQueryField(field.getKey(), field.getValue()))
+                    .collect(Collectors.joining("&"));
+            return RequestBody.create(form, null);
+        }
+        boolean defaultType = contentType == null || goWireFormat && contentType.isEmpty();
+        return RequestBody.create(body.toString(), defaultType ? APPLICATION_JSON : null);
+    }
+
+    private static String encodeQueryField(String name, JsonNode value) {
+        return queryEscape(name) + "=" + queryEscape(Variables.formatGoValue(value));
+    }
+
+    private static String queryEscape(String value) {
+        try {
+            // Go uses '+' for a space and escapes '*' rather than '~'.
+            return URLEncoder.encode(value, "UTF-8").replace("*", "%2A").replace("%7E", "~");
+        } catch (UnsupportedEncodingException error) {
+            throw new AssertionError(error);
         }
     }
 

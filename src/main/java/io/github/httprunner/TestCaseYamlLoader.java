@@ -1,13 +1,22 @@
 package io.github.httprunner;
 
-/** Defines the contract for a future loader of executable YAML test case definitions. */
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** Loads supported test case definitions without executing their steps. */
 @FunctionalInterface
 public interface TestCaseYamlLoader {
-    /**
-     * Loads a runnable test case from a supported YAML definition.
-     * TODO: implement in the future
-     *
-     * @throws IllegalArgumentException if the definition is invalid or uses unsupported features
-     */
+    /** @throws IllegalArgumentException if the definition is invalid or unsupported */
     TestCase fromYaml(String yaml);
+
+    /** Loads a UTF-8 YAML file. The default implementation reads it as text. */
+    default TestCase fromYaml(Path path) {
+        try {
+            return fromYaml(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+        } catch (IOException error) {
+            throw new IllegalArgumentException("Cannot read test case " + path, error);
+        }
+    }
 }

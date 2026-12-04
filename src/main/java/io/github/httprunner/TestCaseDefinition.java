@@ -3,9 +3,11 @@ package io.github.httprunner;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -54,6 +56,7 @@ final class TestCaseDefinition {
         public final String name;
         public final Map<String, ?> variables;
         public RequestDefinition request;
+        public Map<String, Object> api;
         public Object testcase;
         @JsonProperty("export")
         public List<String> exports;
@@ -72,7 +75,13 @@ final class TestCaseDefinition {
             variables = step.variables();
             if (step instanceof HttpStep) {
                 HttpStep http = (HttpStep) step;
-                request = new RequestDefinition(http);
+                if (http.apiVariables.isEmpty()) {
+                    request = new RequestDefinition(http);
+                } else {
+                    api = new LinkedHashMap<>();
+                    api.put("variables", http.apiVariables);
+                    api.put("request", new RequestDefinition(http));
+                }
                 extract = http.extractions;
                 validate = validators(http.assertions);
             } else if (step instanceof ReferenceStep) {
@@ -105,6 +114,8 @@ final class TestCaseDefinition {
         public final String url;
         public final Map<String, String> headers;
         public final Map<String, ?> params;
+        public final Map<String, String> cookies;
+        public final BigDecimal timeout;
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public final Object body;
 
@@ -113,6 +124,8 @@ final class TestCaseDefinition {
             url = request.path;
             headers = request.headers;
             params = request.parameters;
+            cookies = request.cookies;
+            timeout = request.timeoutMillis == 0 ? null : BigDecimal.valueOf(request.timeoutMillis, 3);
             body = request.body;
         }
     }
@@ -147,7 +160,7 @@ final class TestCaseDefinition {
         return checks;
     }
 
-    private static String goAssertionName(Comparison comparison) {
+    static String goAssertionName(Comparison comparison) {
         switch (comparison) {
             case EQUAL: return "eq";
             case NOT_EQUAL: return "ne";

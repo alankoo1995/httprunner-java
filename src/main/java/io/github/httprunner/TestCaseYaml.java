@@ -2,6 +2,7 @@ package io.github.httprunner;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
@@ -25,6 +26,21 @@ public final class TestCaseYaml {
     /** Returns the default implementation of the snapshot export interface. */
     public static TestCaseYamlExporter exporter() {
         return TestCaseYaml::toYaml;
+    }
+
+    /** Returns the default loader for executable YAML definitions. */
+    public static TestCaseYamlLoader loader() {
+        return new YamlCaseLoader(YAML.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS));
+    }
+
+    /** Loads a case from YAML text. Paths resolve from the current directory. */
+    public static TestCase fromYaml(String yaml) {
+        return loader().fromYaml(yaml);
+    }
+
+    /** Loads a case from a YAML file, including its referenced files. */
+    public static TestCase fromYaml(Path path) {
+        return loader().fromYaml(path);
     }
 
     /** @see TestCaseYamlExporter#toYaml(ITestCase) */

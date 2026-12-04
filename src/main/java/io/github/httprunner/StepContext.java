@@ -15,17 +15,19 @@ public final class StepContext {
     final Map<String, JsonNode> stepVariables;
     final Map<String, JsonNode> sessionVariables;
     final Report report;
+    final SessionCookies cookies;
     private final BiConsumer<TestCase, List<String>> childCaseRunner;
 
     StepContext(String baseUrl, DataSource dataSource,
                 Map<String, JsonNode> stepVariables, Map<String, JsonNode> sessionVariables,
-                Report report,
+                Report report, SessionCookies cookies,
                 BiConsumer<TestCase, List<String>> childCaseRunner) {
         this.baseUrl = baseUrl;
         this.dataSource = dataSource;
         this.stepVariables = stepVariables;
         this.sessionVariables = sessionVariables;
         this.report = report;
+        this.cookies = cookies;
         this.childCaseRunner = childCaseRunner;
     }
 

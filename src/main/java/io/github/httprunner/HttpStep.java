@@ -1,5 +1,7 @@
 package io.github.httprunner;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -66,6 +68,10 @@ public final class HttpStep implements Step {
     Map<String, ?> parameters = Collections.emptyMap();
     Map<String, String> headers = Collections.emptyMap();
     Object body;
+    Map<String, String> cookies = Collections.emptyMap();
+    Map<String, ?> apiVariables = Collections.emptyMap();
+    boolean goWireFormat;
+    long timeoutMillis;
     final Map<String, String> extractions = new LinkedHashMap<>();
     final List<StepAssertion> assertions = new ArrayList<>();
 
@@ -81,6 +87,10 @@ public final class HttpStep implements Step {
         variables.putAll(overrides);
         HttpStep copy = new HttpStep(name, variables, method, path);
         copy.withParameters(parameters).withHeaders(headers).withBody(body);
+        copy.apiVariables = new LinkedHashMap<>(apiVariables);
+        copy.cookies = new LinkedHashMap<>(cookies);
+        copy.goWireFormat = goWireFormat;
+        copy.timeoutMillis = timeoutMillis;
         copy.extractions.putAll(extractions);
         copy.assertions.addAll(assertions);
         return copy;
@@ -88,8 +98,9 @@ public final class HttpStep implements Step {
 
     @Override
     public void execute(StepContext context) {
-        EXECUTOR.run(this, context.baseUrl, context.stepVariables, context.sessionVariables,
-                context.report);
+        Map<String, JsonNode> inputs = apiVariables.isEmpty() ? context.stepVariables
+                : Variables.resolveChildConfig(apiVariables, context.stepVariables);
+        EXECUTOR.run(this, context.baseUrl, inputs, context.sessionVariables, context.report, context.cookies);
     }
 
     @Override

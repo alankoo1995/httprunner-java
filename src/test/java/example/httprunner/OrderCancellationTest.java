@@ -4,12 +4,17 @@ import io.github.httprunner.Config;
 import io.github.httprunner.Step;
 import io.github.httprunner.TestCase;
 import io.github.httprunner.TestCaseRunner;
+import io.github.httprunner.TestCaseYaml;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
 
 import static java.util.Collections.singletonMap;
 
@@ -86,6 +91,32 @@ public class OrderCancellationTest {
                 Step.of("尝试取消不存在的订单").callRefApi(OrderApis.CANCEL_ORDER)
                         .validate().assertEqual("status_code", 404, "订单不存在")
         );
+    }
+
+    @Test
+    public void runsTheOrderCancellationFromInlineAndSeparateYaml() throws IOException {
+        try (DemoService local = new DemoService()) {
+            TestCase source = cancelExistingOrder(local.baseUrl());
+            TestCaseRunner runner = new TestCaseRunner();
+            runner.run(TestCaseYaml.fromYaml(TestCaseYaml.toYaml(source)));
+
+            Path directory = Files.createTempDirectory("httprunner-yaml-order-");
+            Path references = directory.resolve("testcases");
+            Path root = directory.resolve("testcase.yaml");
+            Path child = references.resolve("ref-1.yaml");
+            try {
+                Files.createDirectory(references);
+                for (Map.Entry<String, String> file : TestCaseYaml.toYamlFiles(source).entrySet()) {
+                    Files.write(directory.resolve(file.getKey()), file.getValue().getBytes(StandardCharsets.UTF_8));
+                }
+                runner.run(TestCaseYaml.fromYaml(root));
+            } finally {
+                Files.deleteIfExists(child);
+                Files.deleteIfExists(root);
+                Files.deleteIfExists(references);
+                Files.deleteIfExists(directory);
+            }
+        }
     }
 
     @Test(dataProvider = "cancellationCases")

@@ -36,7 +36,7 @@ final class DemoService implements AutoCloseable {
             return;
         }
 
-        String key = exchange.getRequestURI().getPath().substring("/orders/".length());
+        String key = exchange.getRequestURI().getPath().substring("/orders/".length()).replaceFirst("/$", "");
         if ("POST".equals(exchange.getRequestMethod()) && ("stock".equals(key) || "preorder".equals(key))) {
             String id = "order-" + key;
             orders.put(id, key);
