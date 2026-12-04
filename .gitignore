@@ -2,3 +2,5 @@
 /work/
 /.scratch/
 .DS_Store
+/.allure/
+/.idea/
