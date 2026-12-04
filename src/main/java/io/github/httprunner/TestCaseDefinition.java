@@ -63,8 +63,7 @@ final class TestCaseDefinition {
         public Map<String, String> extract;
         public List<Map<String, List<Object>>> validate;
         public String type;
-        public String operation;
-        public String statement;
+        public String sql;
         public Object[] parameters;
         public Boolean dataSourceOmitted;
         public Boolean functionOmitted;
@@ -89,14 +88,12 @@ final class TestCaseDefinition {
                 testcase = reference.apply(ref.child);
                 exports = ref.exports;
             } else if (step instanceof SqlStep) {
-                SqlStep sql = (SqlStep) step;
-                type = "sql";
-                operation = sql.operation.name();
-                statement = sql.statement;
-                parameters = sql.parameters;
-                dataSourceOmitted = sql.dataSource == null ? null : true;
-                extract = sql.extractions;
-                validate = validators(sql.assertions);
+                SqlStep sqlStep = (SqlStep) step;
+                sql = sqlStep.statement;
+                parameters = sqlStep.parameters;
+                dataSourceOmitted = sqlStep.dataSource == null ? null : true;
+                extract = sqlStep.extractions;
+                validate = validators(sqlStep.assertions);
             } else if (step instanceof FunctionStep) {
                 type = "function";
                 functionOmitted = true;

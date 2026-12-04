@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.MissingNode;
 
+import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -38,8 +39,12 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
 
     @Override
     public TestCase fromYaml(Path path) {
+        return fromYaml(path, null);
+    }
+
+    TestCase fromYaml(Path path, DataSource dataSource) {
         Path absolute = path.toAbsolutePath().normalize();
-        return new Load(projectRoot(absolute.getParent())).fileCase(absolute);
+        return new Load(projectRoot(absolute.getParent()), dataSource).fileCase(absolute);
     }
 
     List<TestCase> load(Path... paths) {
@@ -115,10 +120,16 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
 
     private final class Load {
         private final Path root;
+        private final DataSource dataSource;
         private final Set<Path> activeFiles = new LinkedHashSet<>();
 
         Load(Path root) {
+            this(root, null);
+        }
+
+        Load(Path root, DataSource dataSource) {
             this.root = root;
+            this.dataSource = dataSource;
         }
 
         TestCase fileCase(Path path) {
@@ -159,7 +170,7 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
             JsonNode configNode = document.path("config");
             if (!configNode.isMissingNode() && !configNode.isNull()) {
                 fields(configNode, location + ".config", "name", "base_url", "headers", "variables", "environs",
-                        "export", "parameters", "parameters_setting", "request_timeout", "path", "weight");
+                        "export", "parameters", "parameters_setting", "request_timeout", "path", "weight", "dataSourceOmitted");
             }
             Config config = config(configNode, location + ".config");
             Map<String, String> headers = strings(configNode.path("headers"), location + ".config.headers");
@@ -188,11 +199,18 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
             variables.putAll(environs);
             Config config = Config.of(name).baseUrl(base).withVariables(variables)
                     .export(names(node.path("export"), location + ".export"));
+            if (dataSource != null) {
+                config.withDataSource(dataSource);
+            }
             YamlCaseParameters.configure(config, node, root, location);
             return config;
         }
 
         private Step step(JsonNode node, Map<String, String> headers, long requestTimeout, String location) {
+            object(node, location);
+            if (node.has("sql") || "sql".equals(node.path("type").asText())) {
+                return sqlStep(node, location);
+            }
             fields(node, location, "name", "variables", "request", "api", "testcase", "extract", "validate", "export",
                     "parameters", "parameters_setting", "loops");
             String name = optionalText(node.path("name"), "", location + ".name");
@@ -227,7 +245,8 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
             int repetitions = Math.max(1, loops.asInt(1));
             Map<String, Object> variables = new LinkedHashMap<>(configVariables);
             variables.putAll(step.variables());
-            List<Map<String, Object>> rows = YamlCaseParameters.combinations(definition, variables, root, location);
+            List<Map<String, Object>> rows = step instanceof SqlStep ? Collections.emptyList()
+                    : YamlCaseParameters.combinations(definition, variables, root, location);
             if (rows.isEmpty() && repetitions == 1) {
                 steps.add(step);
                 return;
@@ -250,6 +269,13 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
                     }
                     if (step instanceof HttpStep) {
                         steps.add(((HttpStep) step).copy(name, row));
+                    } else if (step instanceof SqlStep) {
+                        SqlStep original = (SqlStep) step;
+                        SqlStep repeated = new SqlStep(name, original.variables, original.dataSource,
+                                original.operation, original.statement, original.parameters);
+                        repeated.extractions.putAll(original.extractions);
+                        repeated.assertions.addAll(original.assertions);
+                        steps.add(repeated);
                     } else {
                         ReferenceStep reference = (ReferenceStep) step;
                         Map<String, Object> overrides = new LinkedHashMap<>(reference.variables);
@@ -264,6 +290,35 @@ final class YamlCaseLoader implements TestCaseYamlLoader {
         private JsonNode reference(JsonNode node, String location) {
             return node.isTextual() ? read(root.resolve(node.textValue())) : object(node, location);
         }
+    }
+
+    private static SqlStep sqlStep(JsonNode node, String location) {
+        SqlStep.Operation kind = SqlStep.Operation.AUTO;
+        String sql;
+        if (node.has("sql")) {
+            fields(node, location, "name", "sql", "variables", "parameters", "extract", "validate",
+                    "dataSourceOmitted", "loops");
+            sql = text(node.get("sql"), location + ".sql");
+        } else {
+            fields(node, location, "name", "type", "variables", "operation", "statement", "parameters", "extract",
+                    "validate", "dataSourceOmitted", "loops");
+            switch (text(node.path("operation"), location + ".operation").toUpperCase(Locale.ROOT)) {
+                case "QUERY": kind = SqlStep.Operation.QUERY; break;
+                case "UPDATE": kind = SqlStep.Operation.UPDATE; break;
+                default: throw invalid(location + ".operation", "expected QUERY or UPDATE");
+            }
+            sql = text(node.path("statement"), location + ".statement");
+        }
+        String name = optionalText(node.path("name"), "SQL", location + ".name");
+        List<JsonNode> parameters = new ArrayList<>();
+        if (node.hasNonNull("parameters")) {
+            array(node.get("parameters"), location + ".parameters").forEach(parameters::add);
+        }
+        SqlStep step = new SqlStep(name, values(node.path("variables"), location + ".variables"), null, kind,
+                sql, parameters.toArray());
+        step.extractions.putAll(extractions(node, location));
+        step.assertions.addAll(YamlCaseAssertions.read(node.path("validate"), location + ".validate"));
+        return step;
     }
 
     private static HttpStep apiStep(JsonNode api, JsonNode overrides, String name, Map<String, Object> variables,

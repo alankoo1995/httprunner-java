@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 
+import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,6 +52,11 @@ public final class TestCaseYaml {
     /** Loads a case from a YAML file, including its referenced files. */
     public static TestCase fromYaml(Path path) {
         return loader().fromYaml(path);
+    }
+
+    /** Loads YAML and supplies the JDBC data source for its SQL steps and referenced cases. */
+    public static TestCase fromYaml(Path path, DataSource dataSource) {
+        return fileLoader().fromYaml(path, Objects.requireNonNull(dataSource, "dataSource"));
     }
 
     /** @see TestCaseYamlExporter#toYaml(ITestCase) */

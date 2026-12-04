@@ -1,0 +1,43 @@
+config:
+  name: "SQL YAML 演示：创建并确认订单"
+  variables:
+    sku: SKU-STOCK
+
+teststeps:
+  - name: 创建订单
+    sql: INSERT INTO orders (id, sku, state) VALUES (?, ?, ?)
+    parameters: [1, "$sku", CREATED]
+    validate:
+      - eq: [affectedRows, 1, 新增一条订单]
+
+  - name: 按商品查询订单号
+    sql: SELECT id AS "id" FROM orders WHERE sku = ?
+    parameters: ["$sku"]
+    extract:
+      orderId: rows[0].id
+    validate:
+      - len_eq: [rows, 1, 找到一条订单]
+
+  - name: 确认订单
+    sql: UPDATE orders SET state = ? WHERE id = ?
+    parameters: [CONFIRMED, "$orderId"]
+    validate:
+      - eq: [affectedRows, 1, 更新一条订单]
+
+  - name: 核对数据库中的订单状态
+    sql: SELECT state AS "state" FROM orders WHERE id = ?
+    parameters: ["$orderId"]
+    validate:
+      - eq: ["rows[0].state", CONFIRMED, 订单已确认]
+
+  - name: 删除订单
+    sql: DELETE FROM orders WHERE id = ?
+    parameters: ["$orderId"]
+    validate:
+      - eq: [affectedRows, 1, 删除一条订单]
+
+  - name: 核对订单已删除
+    sql: SELECT id AS "id" FROM orders WHERE id = ?
+    parameters: ["$orderId"]
+    validate:
+      - len_eq: [rows, 0, 订单已删除]

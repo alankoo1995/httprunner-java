@@ -45,4 +45,39 @@ request:
 | [parameters.go](../../httprunner/parameters.go) 的 `ConvertParameters` 和顺序迭代 | 支持标量、元组、映射和 `${parameterize(file.csv)}`。独立参数组生成笛卡尔积。`limit` 控制执行次数。步骤也可配置参数和 `loops`。 |
 | [step_testcase.go](../../httprunner/step_testcase.go) 的子用例执行 | 执行器为子用例建立独立会话，并将声明的导出值写回父会话。 |
 
-Java 加载器目前覆盖 HTTP 回归用例。`.env`、插件函数、钩子、其他类型的步骤、随机参数策略以及 Go 的 TLS 和 HTTP/2 配置属于未移植范围。遇到未知字段时，加载错误会指出字段位置。`allow_redirects` 可作为兼容字段读取，运行时采用客户端默认的重定向行为。含 Java 回调、SQL 或自定义步骤的导出文件仍可用于审阅，其快照无法恢复 Java 实现。
+## 使用 JDBC 执行 SQL 步骤
+
+[sql-order.yaml](../src/test/resources/examples/sql-order.yaml) 通过 `sql` 声明 SQL 步骤。JDBC 返回结果集时，用 `rows` 提取和校验。返回更新计数时，用 `affectedRows` 校验。在 YAML 中可写成 `eq: [affectedRows, 1]`。`parameters` 按顺序绑定 SQL 中的 `?`。
+
+```java
+new TestCaseRunner().run(TestCaseYaml.fromYaml(Paths.get("sql-order.yaml"), dataSource));
+```
+
+调用方提供 JDBC 数据源，YAML 文件声明 SQL 步骤和参数。
+
+## SQL 断言的类型与转换边界
+
+SQL 执行器用 JDBC 的 `ResultSet.getObject()` 读取列值，再转成内存中的 JSON 树。SQL 与 HTTP 共用 JMESPath、`extract` 和 `validate`。SQL 的 `eq` 有自己的数值比较规则。
+
+| 实际值与期望值 | 当前 SQL `eq` 行为 |
+| --- | --- |
+| 数字 `42` 与字符串 `"42"` | 失败。带前导零的标识符应写成字符串，例如 `"0042"`。 |
+| 布尔值 `true` 与字符串 `"true"` | 失败。布尔值和字符串在 JSON 中是不同类型。 |
+| 整数 `1` 与小数 `1.00` | 通过。数字按数值比较，数组和对象内的数字也遵循这一规则。 |
+| 缺失字段与 `null` | 通过。JMESPath 查询将缺失字段和显式 `null` 都交给断言器作为 `null`。 |
+
+已知边界：
+
+- JDBC 返回的日期和时间对象通过 `toString()` 转成字符串。SQL 列原本是 `DATE` 还是 `TIMESTAMP`，不会保留在该字符串的类型中。
+- `eq` 不检查小数位数。`type_match` 能区分 JSON 整数节点与小数节点，无法区分原始 JDBC 列类型，例如 `INT` 与 `BIGINT`。YAML 加载器未显式要求把小数解析为 `BigDecimal`，因此高精度小数的期望值可能在进入断言前失去精度。
+- SQL 的 `ne` 仍使用通用比较规则。实际值为整数 `1`、期望值为小数 `1.0` 时，当前实现可能同时通过 `eq` 和 `ne`。HTTP 的 `eq` 另有 Go 兼容规则，例如期望整数 `65` 可以匹配实际字符串 `"A"`。
+
+如果必须确认列存在且值为 `null`，分别断言整行包含列名，以及该列值为 `null`。
+
+```yaml
+validate:
+  - contains: ["rows[0]", "note"]
+  - eq: ["rows[0].note", null]
+```
+
+Java 加载器覆盖 HTTP 和 SQL 回归用例。`.env`、插件函数、钩子、其他类型的步骤、随机参数策略以及 Go 的 TLS 和 HTTP/2 配置属于未移植范围。遇到未知字段时，加载错误会指出字段位置。`allow_redirects` 可作为兼容字段读取，运行时采用客户端默认的重定向行为。含 Java 回调或自定义步骤的导出文件仍可用于审阅，其快照无法恢复 Java 实现。

@@ -15,7 +15,7 @@ public final class SqlStep implements Step {
 
     private static final SqlStepExecutor EXECUTOR = new SqlStepExecutor();
 
-    enum Operation { QUERY, UPDATE }
+    enum Operation { AUTO, QUERY, UPDATE }
 
     public static final class Builder {
         private final StepBuilder step;
@@ -34,7 +34,7 @@ public final class SqlStep implements Step {
             return step.sqlQuery(null, statement, parameters);
         }
 
-        /** Runs INSERT, UPDATE or DELETE using the case data source and returns rowcount. */
+        /** Runs INSERT, UPDATE or DELETE using the case data source and returns affectedRows. */
         public SqlStep update(String statement, Object... parameters) {
             return step.sqlUpdate(null, statement, parameters);
         }

@@ -86,7 +86,11 @@ public class TestCaseYamlTest {
 
         JsonNode snapshot = new YAMLMapper().readTree(TestCaseYaml.toYaml(testCase));
         assertEquals(snapshot.at("/config/parameterSource").asText(), "csv");
-        assertEquals(snapshot.at("/teststeps/0/type").asText(), "sql");
+        JsonNode sqlStep = snapshot.at("/teststeps/0");
+        assertEquals(sqlStep.path("sql").asText(), "select id from orders where id = ?");
+        assertTrue(sqlStep.path("type").isMissingNode());
+        assertTrue(sqlStep.path("operation").isMissingNode());
+        assertTrue(sqlStep.path("statement").isMissingNode());
         assertEquals(snapshot.at("/teststeps/0/parameters/0").asText(), "$id");
         assertEquals(snapshot.at("/teststeps/0/extract/orderId").asText(), "rows[0].id");
     }

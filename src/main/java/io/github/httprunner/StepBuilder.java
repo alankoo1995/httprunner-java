@@ -57,7 +57,7 @@ public final class StepBuilder {
     }
 
     /**
-     * Runs a JDBC INSERT, UPDATE or DELETE and returns the affected row count as {@code rowcount}.
+     * Runs a JDBC INSERT, UPDATE or DELETE and returns the affected row count as {@code affectedRows}.
      * Each step owns its connection. It commits the statement before extraction and assertions.
      */
     public SqlStep sqlUpdate(DataSource dataSource, String statement, Object... parameters) {

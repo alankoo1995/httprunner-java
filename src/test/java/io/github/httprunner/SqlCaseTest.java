@@ -59,22 +59,22 @@ class SqlCaseTest {
             TestCase order = TestCase.of(Config.of("读写订单").withDataSource(database),
                     SqlStep.of("写入订单").update("INSERT INTO orders VALUES (?, ?, ?)",
                                     73, new BigDecimal("19.75"), (Object) null)
-                            .validate().assertEqual("rowcount", 1, "新增一条"),
+                            .validate().assertEqual("affectedRows", 1, "新增一条"),
                     SqlStep.of("查询订单").query("SELECT price AS \"price\", note AS \"note\" FROM orders")
                             .validate().assertEqual("rows[0].price", new BigDecimal("19.75"), "精确价格")
                             .assertEqual("rows[0].note", null, "空备注"),
                     SqlStep.of("比较整行").query("SELECT price AS \"price\" FROM orders")
                             .validate().assertEqual("rows[0]", singletonMap("price", 19.75), "整行比较价格"),
                     SqlStep.of("修改备注").update("UPDATE orders SET note = ? WHERE id = ?", "已校验", 73)
-                            .validate().assertEqual("rowcount", 1, "更新一条"),
+                            .validate().assertEqual("affectedRows", 1, "更新一条"),
                     SqlStep.of("校验修改").query("SELECT note AS \"note\" FROM orders WHERE id = ?", 73)
                             .validate().assertEqual("rows[0].note", "已校验", "更新后的备注"),
                     SqlStep.of("删除订单").update("DELETE FROM orders WHERE id = ?", 73)
-                            .validate().assertEqual("rowcount", 1, "删除一条"),
+                            .validate().assertEqual("affectedRows", 1, "删除一条"),
                     SqlStep.of("校验已删除").query("SELECT id FROM orders WHERE id = ?", 73)
                             .validate().assertLengthEqual("rows", 0, "订单不存在"),
                     SqlStep.of("无匹配的更新").update("UPDATE orders SET note = ? WHERE id = ?", "已校验", 73)
-                            .validate().assertEqual("rowcount", 0, "没有受影响的行")
+                            .validate().assertEqual("affectedRows", 0, "没有受影响的行")
             );
 
             new TestCaseRunner().run(order, "订单", emptyMap());

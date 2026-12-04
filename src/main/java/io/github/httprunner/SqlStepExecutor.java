@@ -29,8 +29,8 @@ final class SqlStepExecutor {
             throw new IllegalStateException("Configure a JDBC data source with Config.withDataSource");
         }
         ObjectNode result = execute(step, dataSource, new Variables(stepValues));
-        String summary = step.operation == SqlStep.Operation.QUERY
-                ? "返回行数 " + result.get("rows").size() : "受影响行数 " + result.get("rowcount").intValue();
+        String summary = result.has("rows")
+                ? "返回行数 " + result.get("rows").size() : "受影响行数 " + result.get("affectedRows").intValue();
         report.attach("SQL 响应", summary);
         response.extractAndValidate(result, session, (expression, values, extracting) -> select(expression, result, values, extracting),
                 ResponseObject.Equality.EXACT);
@@ -65,10 +65,22 @@ final class SqlStepExecutor {
         try (PreparedStatement statement = connection.prepareStatement(step.statement)) {
             bind(statement, step.parameters, variables);
             ObjectNode result = JSON.createObjectNode();
-            if (step.operation == SqlStep.Operation.QUERY) {
-                readRows(statement, result.putArray("rows"));
-            } else {
-                result.put("rowcount", statement.executeUpdate());
+            switch (step.operation) {
+                case QUERY:
+                    readRows(statement.executeQuery(), result.putArray("rows"));
+                    break;
+                case UPDATE:
+                    result.put("affectedRows", statement.executeUpdate());
+                    break;
+                case AUTO:
+                    if (statement.execute()) {
+                        readRows(statement.getResultSet(), result.putArray("rows"));
+                    } else {
+                        result.put("affectedRows", statement.getUpdateCount());
+                    }
+                    break;
+                default:
+                    throw new AssertionError(step.operation);
             }
             return result;
         }
@@ -113,9 +125,9 @@ final class SqlStepExecutor {
         return Variables.asText(value);
     }
 
-    private static void readRows(PreparedStatement statement, ArrayNode rows) throws SQLException {
-        try (ResultSet result = statement.executeQuery()) {
-            ResultSetMetaData metadata = result.getMetaData();
+    private static void readRows(ResultSet result, ArrayNode rows) throws SQLException {
+        try (ResultSet openResult = result) {
+            ResultSetMetaData metadata = openResult.getMetaData();
             String[] labels = new String[metadata.getColumnCount()];
             Set<String> seen = new HashSet<>();
             for (int index = 0; index < labels.length; index++) {
@@ -124,10 +136,10 @@ final class SqlStepExecutor {
                     throw new IllegalArgumentException("SQL query column labels must be unique; use AS aliases");
                 }
             }
-            while (result.next()) {
+            while (openResult.next()) {
                 ObjectNode row = rows.addObject();
                 for (int index = 0; index < labels.length; index++) {
-                    row.set(labels[index], columnValue(result.getObject(index + 1)));
+                    row.set(labels[index], columnValue(openResult.getObject(index + 1)));
                 }
             }
         }
